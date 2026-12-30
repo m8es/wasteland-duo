@@ -3,11 +3,16 @@
 # and takes pictures. Only the empty list can be seen: no game files here.
 set -x
 mkdir -p shots
-app=$(find build-sim -name '*.app' -type d | grep iphonesimulator | head -1)
+app=$(find "${1:-build-sim}" -name '*.app' -type d | grep iphonesimulator | head -1)
 type=$(xcrun simctl list devicetypes | grep -i "iphone.*duo" | head -1 | sed -E 's/.*\((com\.[^)]*)\).*/\1/')
 [ -n "$type" ] || type=$(xcrun simctl list devicetypes | grep -i "iPhone 1[78] Pro " | tail -1 | sed -E 's/.*\((com\.[^)]*)\).*/\1/')
-runtime=$(xcrun simctl list runtimes | grep -i "^iOS" | tail -1 | sed -E 's/.* - (com\..*)$/\1/')
-id=$(xcrun simctl create test "$type" "$runtime") || exit 1
+# The newest system this phone runs on.
+id=""
+for runtime in $(xcrun simctl list runtimes | grep -i "^iOS" | sed -E 's/.* - (com\..*)$/\1/' | sort -Vr); do
+    id=$(xcrun simctl create test "$type" "$runtime" 2>/dev/null) && break
+    id=""
+done
+[ -n "$id" ] || exit 1
 xcrun simctl boot "$id"
 xcrun simctl bootstatus "$id" -b | tail -3
 xcrun simctl install "$id" "$app"

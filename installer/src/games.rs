@@ -1,0 +1,274 @@
+//! Finds the games on this PC and lists the files the phone needs.
+
+use std::{
+    collections::HashSet,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Game {
+    pub path: PathBuf,
+    pub title: String,
+    pub note: String,
+    /// The folder's name on the phone.
+    pub folder: String,
+    pub engine: u8,
+    pub order: u32,
+    pub bytes: u64,
+    pub saves: usize,
+}
+
+pub struct Item {
+    pub from: PathBuf,
+    /// Path inside the game's folder, with slashes.
+    pub to: String,
+    pub bytes: u64,
+    /// Windows line endings have to go: the phone's reader keeps them.
+    pub text: bool,
+    pub save: bool,
+}
+
+struct Known {
+    word: &'static str,
+    title: &'static str,
+    note: &'static str,
+    folder: &'static str,
+    order: u32,
+}
+
+const KNOWN: &[Known] = &[
+    Known { word: "resurrection", title: "Fallout 1.5: Resurrection", note: "A new story between 1 and 2", folder: "Resurrection", order: 40 },
+    Known { word: "nevada", title: "Fallout: Nevada", note: "A new story", folder: "Nevada", order: 50 },
+    Known { word: "sonora", title: "Fallout: Sonora", note: "A new story", folder: "Sonora", order: 60 },
+    Known { word: "2207", title: "Olympus 2207", note: "A new story", folder: "Olympus 2207", order: 70 },
+    Known { word: "yesterday", title: "Fallout: Yesterday", note: "A new story", folder: "Yesterday", order: 80 },
+    Known { word: "mutants", title: "Mutants Rising", note: "A new story", folder: "Mutants Rising", order: 30 },
+    Known { word: "fixt", title: "Fallout", note: "With Fixt, 1997", folder: "Fallout Fixt", order: 10 },
+    Known { word: "restoration", title: "Fallout 2", note: "With the Restoration Project, 1998", folder: "Fallout 2 Restoration", order: 20 },
+];
+
+/// A file or folder in `dir` whose name matches, whatever the case.
+fn child(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exact = dir.join(name);
+    if exact.exists() {
+        return Some(exact);
+    }
+    fs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
+}
+
+/// Fallout 2's archives end with their own size; Fallout 1's do not.
+fn engine_of(master: &Path) -> Option<u8> {
+    let mut file = fs::File::open(master).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size < 1_000_000 {
+        return None;
+    }
+    file.seek(SeekFrom::End(-4)).ok()?;
+    let mut last = [0u8; 4];
+    file.read_exact(&mut last).ok()?;
+    Some(if u32::from_le_bytes(last) as u64 == size { 2 } else { 1 })
+}
+
+pub fn look_at(dir: &Path) -> Option<Game> {
+    let master = child(dir, "master.dat")?;
+    child(dir, "critter.dat")?;
+    let engine = engine_of(&master)?;
+
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let parent = dir.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let known = KNOWN.iter().find(|k| name.contains(k.word)).or_else(|| KNOWN.iter().find(|k| parent.contains(k.word)));
+
+    let (title, note, folder, order) = match known {
+        Some(k) => (k.title, k.note, k.folder, k.order),
+        None if engine == 1 => ("Fallout", "The original, 1997", "Fallout", 11),
+        None => ("Fallout 2", "The original, 1998", "Fallout 2", 21),
+    };
+    let mut game = Game {
+        path: dir.to_path_buf(),
+        title: title.into(),
+        note: note.into(),
+        folder: folder.into(),
+        engine,
+        order,
+        bytes: 0,
+        saves: 0,
+    };
+    let items = files(&game);
+    game.bytes = items.iter().map(|i| i.bytes).sum();
+    game.saves = items.iter().filter(|i| i.save && i.to.to_lowercase().ends_with("/save.dat")).count();
+    Some(game)
+}
+
+/// Looks in the usual places: Steam, GOG and folders with "Fallout" in the name.
+pub fn find() -> Vec<Game> {
+    let mut places: Vec<PathBuf> = Vec::new();
+    if let Ok(list) = std::env::var("DUO_GAMES") {
+        places.extend(std::env::split_paths(&list));
+    }
+    for letter in 'C'..='Z' {
+        let root = PathBuf::from(format!("{letter}:\\"));
+        if !root.is_dir() {
+            continue;
+        }
+        for sub in [
+            "Program Files (x86)\\Steam\\steamapps\\common",
+            "Program Files\\Steam\\steamapps\\common",
+            "SteamLibrary\\steamapps\\common",
+            "Steam\\steamapps\\common",
+            "Games\\Steam\\steamapps\\common",
+            "GOG Games",
+            "Program Files (x86)\\GOG Galaxy\\Games",
+            "Games",
+            "",
+        ] {
+            places.push(root.join(sub));
+        }
+    }
+    for vdf in ["C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf", "C:\\Program Files\\Steam\\steamapps\\libraryfolders.vdf"] {
+        for line in fs::read_to_string(vdf).unwrap_or_default().lines() {
+            let parts: Vec<&str> = line.split('"').collect();
+            if parts.len() >= 4 && parts[1] == "path" {
+                places.push(PathBuf::from(parts[3].replace("\\\\", "\\")).join("steamapps").join("common"));
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut found: Vec<Game> = Vec::new();
+    for place in places {
+        for entry in fs::read_dir(&place).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if !["fallout", "olympus", "mutants"].iter().any(|w| name.contains(w)) || name.contains("backup") {
+                continue;
+            }
+            search(&entry.path(), 2, &mut seen, &mut found);
+        }
+    }
+    found.sort_by_key(|g| g.order);
+    found
+}
+
+fn search(dir: &Path, depth: u32, seen: &mut HashSet<PathBuf>, found: &mut Vec<Game>) {
+    if !dir.is_dir() || !seen.insert(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+        return;
+    }
+    if let Some(game) = look_at(dir) {
+        if !found.iter().any(|g| g.folder == game.folder) {
+            found.push(game);
+        }
+        return;
+    }
+    if depth > 0 {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            search(&entry.path(), depth - 1, seen, found);
+        }
+    }
+}
+
+const SKIP_KINDS: &[&str] = &[
+    "exe", "dll", "pdb", "bat", "cmd", "lnk", "url", "ico", "pdf", "rtf", "htm", "html", "zip", "7z", "rar", "patch", "doc", "docx", "log", "bak", "vdf", "acf", "reg", "asi",
+];
+const SKIP_NAMES: &[&str] = &["fallout.cfg", "fallout2.cfg", "f1_res.ini", "f2_res.ini", "duo.txt", "duo.part", "cover.bmp", "ce.dat"];
+const TEXT_KINDS: &[&str] = &["lst", "txt", "msg", "gam", "cfg", "ini", "sve", "bio"];
+
+pub fn files(game: &Game) -> Vec<Item> {
+    let mut items = Vec::new();
+    walk(&game.path, "", game.engine, &mut items);
+    // Small things first, so that a wrong folder shows early.
+    items.sort_by_key(|i| i.bytes);
+    items
+}
+
+fn walk(dir: &Path, prefix: &str, engine: u8, items: &mut Vec<Item>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let low = name.to_lowercase();
+        let to = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let Ok(meta) = fs::metadata(&path) else { continue };
+        if meta.is_dir() {
+            // Beside the archives only these folders belong to the game.
+            if prefix.is_empty() && !["data", "mods", "sound", "music"].contains(&low.as_str()) {
+                continue;
+            }
+            walk(&path, &to, engine, items);
+            continue;
+        }
+        let kind = low.rsplit_once('.').map(|(_, k)| k).unwrap_or("");
+        if SKIP_KINDS.contains(&kind) || SKIP_NAMES.contains(&low.as_str()) {
+            continue;
+        }
+        if prefix.is_empty() && !["dat", "ini", "cfg"].contains(&kind) {
+            continue;
+        }
+        let save = to.to_lowercase().contains("savegame/");
+        items.push(Item { from: path, bytes: meta.len(), text: engine == 1 && !save && TEXT_KINDS.contains(&kind), to, save });
+    }
+}
+
+/// The file's bytes as the phone wants them.
+pub fn without_returns(data: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut it = data.iter().peekable();
+    while let Some(&b) = it.next() {
+        if b == b'\r' && it.peek() == Some(&&b'\n') {
+            continue;
+        }
+        out.push(b);
+    }
+    out
+}
+
+pub fn card(game: &Game) -> String {
+    format!("{}\n{}\n{}\n{}\n", game.title, game.engine, game.note, game.order)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn returns_go() {
+        assert_eq!(without_returns(b"a\r\nb\rc\n".to_vec()), b"a\nb\rc\n");
+    }
+
+    #[test]
+    fn tells_games_apart_and_skips_programs() {
+        let root = std::env::temp_dir().join(format!("duo-test-{}", std::process::id()));
+        let one = root.join("Fallout 1 - Fixt").join("Fallout Fixt");
+        let two = root.join("Fallout 2 - Restoration Project");
+        for d in [&one, &two] {
+            fs::create_dir_all(d.join("DATA").join("SAVEGAME").join("SLOT01")).unwrap();
+            fs::create_dir_all(d.join("Extras")).unwrap();
+            fs::write(d.join("Extras").join("x.dat"), b"no").unwrap();
+            fs::write(d.join("CRITTER.DAT"), b"x").unwrap();
+            fs::write(d.join("fallout.exe"), b"no").unwrap();
+            fs::write(d.join("DATA").join("SAVEGAME").join("SLOT01").join("SAVE.DAT"), b"s").unwrap();
+            fs::write(d.join("DATA").join("a.lst"), b"a\r\n").unwrap();
+        }
+        let mut master = vec![0u8; 1_000_100];
+        fs::write(one.join("MASTER.DAT"), &master).unwrap();
+        let n = master.len();
+        master[n - 4..].copy_from_slice(&(n as u32).to_le_bytes());
+        fs::write(two.join("master.dat"), &master).unwrap();
+
+        let a = look_at(&one).unwrap();
+        let b = look_at(&two).unwrap();
+        assert_eq!((a.engine, a.folder.as_str(), a.saves), (1, "Fallout Fixt", 1));
+        assert_eq!((b.engine, b.folder.as_str(), b.saves), (2, "Fallout 2 Restoration", 1));
+        let names: Vec<String> = files(&a).into_iter().map(|i| i.to).collect();
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert!(files(&a).iter().any(|i| i.text));
+        assert!(!files(&b).iter().any(|i| i.text));
+
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for e in fs::read_dir(&root).unwrap().flatten() {
+            search(&e.path(), 2, &mut seen, &mut found);
+        }
+        assert_eq!(found.len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
