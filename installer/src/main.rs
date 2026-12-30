@@ -508,12 +508,7 @@ fn games_card(ui: &mut egui::Ui, s: &mut Shared) -> bool {
                             ui.label(RichText::new("on the iPhone").color(GREEN).size(13.5));
                         }
                     });
-                    let mut words = format!("{:.1} GB", game.bytes as f64 / 1e9);
-                    match game.saves {
-                        0 => {}
-                        1 => words += ", with your saved game",
-                        n => words += &format!(", with your {n} saved games"),
-                    }
+                    let words = format!("{:.1} GB", game.bytes as f64 / 1e9);
                     ui.label(soft(words)).on_hover_text(game.path.display().to_string());
                 });
             });

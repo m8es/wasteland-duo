@@ -264,7 +264,7 @@ int choose()
     SDL_SetHint(SDL_HINT_IDLE_TIMER_DISABLED, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
-    SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS);
+    SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER);
     int w = 1200, h = 900;
     padPhoneSize(&w, &h);
 #if defined(__APPLE__)
@@ -290,6 +290,24 @@ int choose()
             switch (event.type) {
             case SDL_QUIT:
                 exit(0);
+            case SDL_CONTROLLERDEVICEADDED:
+                SDL_GameControllerOpen(event.cdevice.which);
+                break;
+            case SDL_CONTROLLERBUTTONDOWN:
+                // A controller walks from card to card; A goes on with the newest save.
+                if (games.empty()) break;
+                if (event.cbutton.button == SDL_CONTROLLER_BUTTON_A && pushed >= 0) {
+                    chosen = pushed;
+                    if (onGo) duoContinueSlot = games[pushed].saves[0].slot;
+                } else if (event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT || event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+                    int n = static_cast<int>(games.size());
+                    pushed = pushed < 0 ? 0 : (pushed + (event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT ? n - 1 : 1)) % n;
+                    onGo = !games[pushed].saves.empty();
+                } else if (event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP || event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+                    pushed = std::max(pushed, 0);
+                    onGo = event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN && !games[pushed].saves.empty();
+                }
+                break;
             case SDL_FINGERDOWN:
                 pushed = -1;
                 moved = false;

@@ -52,7 +52,8 @@ namespace {
         kPeace,
         kCancel,
         kContinue,
-        kEarlier };
+        kEarlier,
+        kLetters };
 
     enum Track { kIdle, kWaiting, kPressing, kScrolling, kKnob, kDone };
 
@@ -108,6 +109,39 @@ namespace {
 
     // The clock.
     bool rushing = false;
+
+    // Large letters: conversations and messages.
+    int largeText = -1; // not read yet
+    PadTalk talk;
+    bool talking = false;
+    SDL_FRect talkArea = { 0, 0, 0, 0 };
+    std::vector<SDL_FRect> answerRects;
+    int answerPushed = -1, answerFocus = -1;
+    SDL_FingerID answerFinger = 0;
+    std::string note;
+    Uint32 noteUntil = 0;
+
+    // A game controller moves a pointer that acts like a finger.
+    const SDL_FingerID kStick = 991;
+    struct Control {
+        float lx = 0, ly = 0, rx = 0, ry = 0;
+        float x = -1, y = -1, scrollX = 0, scrollY = 0;
+        bool down = false, rightTrigger = false;
+        Uint32 usedAt = 0, tickAt = 0;
+    } control;
+
+    bool large()
+    {
+        if (largeText < 0) {
+            // One choice for all games; the file lies beside their folders.
+            largeText = 1;
+            if (FILE* file = fopen("../letters.txt", "r")) {
+                largeText = fgetc(file) == 's' ? 0 : 1;
+                fclose(file);
+            }
+        }
+        return largeText == 1;
+    }
 
     bool inside(const SDL_FRect& r, float x, float y, float extra = 0)
     {
@@ -180,6 +214,13 @@ namespace {
         case kCancel:
             padHostCancelPointer();
             break;
+        case kLetters:
+            largeText = large() ? 0 : 1;
+            if (FILE* file = fopen("../letters.txt", "w")) {
+                fputs(largeText == 1 ? "large\n" : "small\n", file);
+                fclose(file);
+            }
+            break;
         case kContinue:
             if (!menuSaves.empty()) {
                 duoContinueSlot = menuSaves[0].slot;
@@ -211,6 +252,10 @@ namespace {
             float w = 190 * unit, h = 50 * unit, x = picture.x + picture.w - w - 14 * unit, y = picture.y + picture.h - h - 14 * unit;
             knobs.push_back({ kContinue, kIconNone, "CONTINUE", { x, y, w, h }, true, true });
             if (menuSaves.size() > 1) knobs.push_back({ kEarlier, kIconNone, "EARLIER SAVES", { x, y - 34 * unit, w, 28 * unit }, false, true });
+            return;
+        }
+        if (talking) {
+            knobs.push_back({ kLetters, kIconNone, "Aa", { picture.x + 6 * unit, picture.y + 6 * unit, 40 * unit, 34 * unit }, large(), true });
             return;
         }
         if (scene != kSceneMap && scene != kSceneTurn) {
@@ -271,6 +316,16 @@ namespace {
                 padPhoneBump(0);
                 return;
             }
+        }
+
+        if (talking && large() && inside(talkArea, x, y)) {
+            answerPushed = -1;
+            for (size_t i = 0; i < answerRects.size(); i++) {
+                if (inside(answerRects[i], x, y, 2 * unit)) answerPushed = static_cast<int>(i);
+            }
+            if (answerPushed >= 0) padPhoneBump(0);
+            answerFinger = id;
+            return;
         }
 
         if (track != kIdle) {
@@ -379,6 +434,15 @@ namespace {
             }
             return;
         }
+        if (answerPushed >= 0 && id == answerFinger) {
+            int answer = answerPushed;
+            answerPushed = -1;
+            if (talking && answer < static_cast<int>(answerRects.size()) && inside(answerRects[answer], x, y, 10 * unit)) {
+                answerFocus = -1;
+                padHostKey(SDL_SCANCODE_1 + answer);
+            }
+            return;
+        }
         if (id != finger) return;
         if (track == kWaiting) {
             if (hit == kHitMap) {
@@ -432,8 +496,130 @@ namespace {
         if (good && kind != kAutoLeave) savedNoteUntil = SDL_GetTicks() + 1800;
     }
 
+    void controlButton(int button, bool down)
+    {
+        control.usedAt = std::max(1u, SDL_GetTicks());
+        if (button == SDL_CONTROLLER_BUTTON_A) {
+            if (down == control.down) return;
+            control.down = down;
+            if (down && talking && large() && answerFocus >= 0) {
+                padHostKey(SDL_SCANCODE_1 + answerFocus);
+                answerFocus = -1;
+                control.down = false;
+            } else if (down) {
+                fingerDown(kStick, control.x, control.y);
+            } else {
+                fingerUp(kStick, control.x, control.y);
+            }
+            return;
+        }
+        if (!down) return;
+        PadScene scene = padHostScene();
+        bool map = scene == kSceneMap || scene == kSceneTurn;
+        if (menuOpen) {
+            if (button == SDL_CONTROLLER_BUTTON_B) {
+                menuChoice = -1;
+                menuOpen = false;
+            }
+            return;
+        }
+        switch (button) {
+        case SDL_CONTROLLER_BUTTON_B:
+            if (map && padHostSpecialPointer()) pushKnob(kCancel);
+            else if (map && padHostAttackArmed()) pushKnob(kAttack);
+            else if (!map) padHostKey(SDL_SCANCODE_ESCAPE);
+            break;
+        case SDL_CONTROLLER_BUTTON_X:
+            if (map) padHostKey(SDL_SCANCODE_I);
+            break;
+        case SDL_CONTROLLER_BUTTON_Y:
+            if (map) pushKnob(kShow);
+            break;
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+            if (map) pushKnob(kSkills);
+            break;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+            if (map) pushKnob(kAttack);
+            break;
+        case SDL_CONTROLLER_BUTTON_START:
+            padHostKey(SDL_SCANCODE_ESCAPE);
+            break;
+        case SDL_CONTROLLER_BUTTON_BACK:
+            if (map) pushKnob(kSave);
+            break;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+            if (talking && !answerRects.empty()) {
+                int n = static_cast<int>(answerRects.size());
+                int step = button == SDL_CONTROLLER_BUTTON_DPAD_UP ? -1 : 1;
+                answerFocus = answerFocus < 0 ? (step > 0 ? 0 : n - 1) : (answerFocus + step + n) % n;
+            } else if (scene == kSceneTurn && button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
+                pushKnob(kPeace);
+            }
+            break;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+            if (scene == kSceneTurn) pushKnob(kAim);
+            break;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+            if (map) pushKnob(kSwap);
+            break;
+        }
+    }
+
+    void controlAxis(int axis, float value)
+    {
+        if (fabsf(value) < 0.18f) value = 0;
+        if (axis == SDL_CONTROLLER_AXIS_LEFTX) control.lx = value;
+        if (axis == SDL_CONTROLLER_AXIS_LEFTY) control.ly = value;
+        if (axis == SDL_CONTROLLER_AXIS_RIGHTX) control.rx = value;
+        if (axis == SDL_CONTROLLER_AXIS_RIGHTY) control.ry = value;
+        if (axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
+            bool down = value > 0.5f;
+            if (down && !control.rightTrigger && padHostScene() == kSceneTurn) pushKnob(kEnd);
+            control.rightTrigger = down;
+        }
+        if (value != 0) control.usedAt = std::max(1u, SDL_GetTicks());
+    }
+
+    void moveControl()
+    {
+        Uint32 now = SDL_GetTicks();
+        float dt = std::min(50u, now - control.tickAt) / 1000.0f;
+        control.tickAt = now;
+        if (control.usedAt == 0) return;
+        if (control.x < 0) {
+            control.x = picture.x + picture.w / 2;
+            control.y = picture.y + picture.h / 2;
+        }
+        if (control.lx != 0 || control.ly != 0) {
+            // Gentle near the middle, quick at the edge.
+            float push = std::min(1.0f, sqrtf(control.lx * control.lx + control.ly * control.ly));
+            float speed = picture.w * (0.12f + 0.75f * push * push) * dt;
+            control.x = std::min(std::max(control.x + control.lx * speed, picture.x), picture.x + picture.w - 1);
+            control.y = std::min(std::max(control.y + control.ly * speed, picture.y), picture.y + picture.h - 1);
+            control.usedAt = now;
+            answerFocus = -1;
+            if (control.down) fingerMove(kStick, control.x, control.y);
+        }
+        if (control.rx != 0 || control.ry != 0) {
+            control.usedAt = now;
+            control.scrollX += control.rx * 700 * dt;
+            control.scrollY += control.ry * 700 * dt;
+            for (int guard = 0; guard < 6; guard++) {
+                int dx = control.scrollX >= kStepX ? 1 : control.scrollX <= -kStepX ? -1 : 0;
+                int dy = control.scrollY >= kStepY ? 1 : control.scrollY <= -kStepY ? -1 : 0;
+                if (dx == 0 && dy == 0) break;
+                PadScene scene = padHostScene();
+                if (scene == kSceneMap || scene == kSceneTurn || scene == kSceneWorld) padHostScroll(dx, dy);
+                control.scrollX -= dx * kStepX;
+                control.scrollY -= dy * kStepY;
+            }
+        }
+    }
+
     void tick()
     {
+        moveControl();
         if (menuOfSaves && !menuOpen) {
             menuOfSaves = false;
             if (menuChoice >= 0) {
@@ -573,6 +759,13 @@ namespace {
             float round = std::min(b.w, b.h) * 0.24f;
             box(r, kIconDisc, b, round, back);
             box(r, kIconRing, b, round, kEdge);
+            if (knob.id == kLetters) {
+                float big = 27 * unit, tiny = 17 * unit;
+                float w = textWidth("A", big) + textWidth("a", tiny);
+                text(r, "A", b.x + (b.w - w) / 2, b.y + 2 * unit, big, ink);
+                text(r, "a", b.x + (b.w - w) / 2 + textWidth("A", big), b.y + 9.5f * unit, tiny, ink);
+                continue;
+            }
             if (knob.big) {
                 bool main = knob.id == kContinue;
                 std::string more = main ? menuSaves[0].place + ", " + duoAgo(menuSaves[0].when) : "";
@@ -618,9 +811,9 @@ namespace {
         }
         std::vector<SDL_FRect> used;
         for (const PadTag& tag : tags) {
-            float h = 11 * unit;
+            float h = (large() ? 14 : 11) * unit;
             float w = textWidth(tag.text.c_str(), h) + 7 * unit;
-            SDL_FRect b = { picture.x + tag.x * unit - w / 2, picture.y + tag.y * unit - 14 * unit, w, 13 * unit };
+            SDL_FRect b = { picture.x + tag.x * unit - w / 2, picture.y + tag.y * unit - h - 3 * unit, w, h + 2 * unit };
             b.x = std::min(std::max(b.x, picture.x), picture.x + picture.w - w);
             b.y = std::max(b.y, picture.y);
             bool clash = true;
@@ -640,6 +833,125 @@ namespace {
             box(r, kIconDisc, b, 3 * unit, { 12, 12, 9, 200 });
             text(r, tag.text.c_str(), b.x + 3.5f * unit, b.y + unit, h, ink);
         }
+    }
+
+    // The games' letters outside ASCII that English texts use.
+    std::string plain(const std::string& s)
+    {
+        std::string out;
+        for (unsigned char c : s) {
+            if (c == 0x91 || c == 0x92 || c == 0xB4) out += '\'';
+            else if (c == 0x93 || c == 0x94) out += '"';
+            else if (c == 0x85) out += "...";
+            else if (c == 0x96 || c == 0x97) out += '-';
+            else if (c == 0x95) continue;
+            else if (c == '\n' || c == '\r' || c == '\t') out += ' ';
+            else out += static_cast<char>(c);
+        }
+        size_t from = out.find_first_not_of(' ');
+        return from == std::string::npos ? std::string() : out.substr(from);
+    }
+
+    std::vector<std::string> wrap(const std::string& s, float width, float h)
+    {
+        std::vector<std::string> lines;
+        std::string line;
+        size_t i = 0;
+        while (i < s.size()) {
+            size_t end = s.find(' ', i);
+            if (end == std::string::npos) end = s.size();
+            std::string word = s.substr(i, end - i);
+            i = end + 1;
+            if (word.empty()) continue;
+            std::string longer = line.empty() ? word : line + " " + word;
+            if (!line.empty() && textWidth(longer.c_str(), h) > width) {
+                lines.push_back(line);
+                line = word;
+            } else {
+                line = longer;
+            }
+        }
+        if (!line.empty()) lines.push_back(line);
+        return lines;
+    }
+
+    // The conversation in large letters, over the games' small ones.
+    void drawTalk(SDL_Renderer* r)
+    {
+        talking = padHostTalk(&talk);
+        answerRects.clear();
+        if (!talking) {
+            answerFocus = answerPushed = -1;
+            return;
+        }
+        if (!large()) return;
+        talkArea = { picture.x + (talk.left - 2) * unit, picture.y + (talk.top - 2) * unit, (talk.right - talk.left + 5) * unit, (talk.bottom - talk.top + 5) * unit };
+        float inner = talkArea.w - 20 * unit;
+        std::string reply = plain(talk.reply);
+        std::vector<std::string> said;
+        std::vector<std::vector<std::string>> answers;
+        float h = 18.5f * unit, gap = 0, pad = 0, line = 0;
+        for (;; h -= 0.75f * unit) {
+            line = h * 1.02f;
+            gap = h * 0.24f;
+            pad = h * 0.16f;
+            said = wrap(reply, inner, h);
+            float tall = 8 * unit + said.size() * line + gap;
+            answers.clear();
+            for (const std::string& a : talk.answers) {
+                answers.push_back(wrap(plain(a), inner - 10 * unit, h));
+                tall += std::max<size_t>(1, answers.back().size()) * line + 2 * pad + gap;
+            }
+            if (tall <= talkArea.h || h < 10 * unit) break;
+        }
+        box(r, kIconDisc, talkArea, 8 * unit, { 14, 14, 10, 255 });
+        box(r, kIconRing, talkArea, 8 * unit, kEdge);
+        float y = talkArea.y + 4 * unit;
+        for (const std::string& s : said) {
+            text(r, s.c_str(), talkArea.x + 10 * unit, y, h, { 236, 230, 212, 255 });
+            y += line;
+        }
+        y += gap;
+        // Answers at the bottom, near the thumbs.
+        float rest = 0;
+        for (const auto& a : answers) rest += std::max<size_t>(1, a.size()) * line + 2 * pad + gap;
+        y = std::max(y, talkArea.y + talkArea.h - rest - 2 * unit);
+        for (size_t i = 0; i < answers.size(); i++) {
+            SDL_FRect b = { talkArea.x + 5 * unit, y, talkArea.w - 10 * unit, std::max<size_t>(1, answers[i].size()) * line + 2 * pad };
+            answerRects.push_back(b);
+            bool down = answerPushed == static_cast<int>(i) || answerFocus == static_cast<int>(i);
+            box(r, kIconDisc, b, 5 * unit, down ? SDL_Color { 214, 150, 48, 255 } : SDL_Color { 44, 40, 26, 255 });
+            for (size_t n = 0; n < answers[i].size(); n++) text(r, answers[i][n].c_str(), b.x + 10 * unit, b.y + pad + n * line - h * 0.02f, h, down ? SDL_Color { 24, 18, 6, 255 } : kInk);
+            y += b.h + gap;
+        }
+    }
+
+    // The newest line of the small green screen, large for a moment.
+    void drawNote(SDL_Renderer* r)
+    {
+        PadScene scene = padHostScene();
+        if (noteUntil < SDL_GetTicks() || !large() || (scene != kSceneMap && scene != kSceneTurn && scene != kSceneWait) || talking) return;
+        float h = 17 * unit, width = picture.w - 170 * unit;
+        std::vector<std::string> lines = wrap(note, width, h);
+        if (lines.size() > 4) lines.resize(4);
+        float w = 0;
+        for (const std::string& s : lines) w = std::max(w, textWidth(s.c_str(), h));
+        float tall = lines.size() * h * 1.05f + 6 * unit;
+        SDL_FRect b = { picture.x + (picture.w - w) / 2 - 9 * unit, picture.y + (viewH - 106) * unit - tall, w + 18 * unit, tall };
+        Uint32 left = noteUntil - SDL_GetTicks();
+        Uint8 fade = static_cast<Uint8>(std::min(255u, left * 255 / 400));
+        box(r, kIconDisc, b, 6 * unit, { 12, 14, 9, static_cast<Uint8>(fade * 0.8f) });
+        for (size_t i = 0; i < lines.size(); i++) text(r, lines[i].c_str(), b.x + (b.w - textWidth(lines[i].c_str(), h)) / 2, b.y + 2 * unit + i * h * 1.05f, h, { 150, 230, 140, fade });
+    }
+
+    void drawPointer(SDL_Renderer* r)
+    {
+        if (control.usedAt == 0 || SDL_GetTicks() - control.usedAt > 8000 || answerFocus >= 0) return;
+        float s = (control.down ? 9 : 12) * unit;
+        SDL_FRect ring = { control.x - s, control.y - s, 2 * s, 2 * s };
+        box(r, kIconRing, { ring.x - unit, ring.y - unit, ring.w + 2 * unit, ring.h + 2 * unit }, s + unit, { 0, 0, 0, 160 });
+        box(r, kIconRing, ring, s, { 255, 224, 150, 255 });
+        box(r, kIconDisc, { control.x - 2 * unit, control.y - 2 * unit, 4 * unit, 4 * unit }, 2 * unit, { 255, 224, 150, 255 });
     }
 
     void drawMenu(SDL_Renderer* r)
@@ -781,6 +1093,24 @@ namespace {
         } else if (strcmp(word, "key") == 0) {
             padHostKey(static_cast<int>(a));
             script.until = now + 80;
+        } else if (strcmp(word, "stick") == 0) {
+            // stick 0|1 x y: left or right stick of a controller
+            controlAxis(a > 0 ? SDL_CONTROLLER_AXIS_RIGHTX : SDL_CONTROLLER_AXIS_LEFTX, b);
+            controlAxis(a > 0 ? SDL_CONTROLLER_AXIS_RIGHTY : SDL_CONTROLLER_AXIS_LEFTY, c);
+        } else if (strcmp(word, "button") == 0) {
+            controlButton(SDL_GameControllerGetButtonFromString(arg), true);
+            controlButton(SDL_GameControllerGetButtonFromString(arg), false);
+        } else if (strcmp(word, "answer") == 0) {
+            size_t i = static_cast<size_t>(a) - 1;
+            if (i < answerRects.size()) {
+                script.x2 = answerRects[i].x + answerRects[i].w / 2;
+                script.y2 = answerRects[i].y + answerRects[i].h / 2;
+                fingerDown(77, script.x2, script.y2);
+                script.lifting = true;
+                script.until = now + 90;
+            } else {
+                printf("pad: no answer %s of %zu\n", arg, answerRects.size());
+            }
         } else if (strcmp(word, "size") == 0) {
             // The phone is folded or unfolded: size 466x678
             setenv("PAD_SIZE", arg, 1);
@@ -817,6 +1147,7 @@ void padInit()
     active = getenv("PAD") != nullptr;
 #endif
     if (!active) return;
+    SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
     // Both games are drawn 480 lines high, their smallest, so that letters and
@@ -853,6 +1184,16 @@ bool padEvent(const SDL_Event& event)
         return true;
     case SDL_FINGERUP:
         fingerUp(event.tfinger.fingerId, x, y);
+        return true;
+    case SDL_CONTROLLERDEVICEADDED:
+        SDL_GameControllerOpen(event.cdevice.which);
+        return true;
+    case SDL_CONTROLLERBUTTONDOWN:
+    case SDL_CONTROLLERBUTTONUP:
+        controlButton(event.cbutton.button, event.type == SDL_CONTROLLERBUTTONDOWN);
+        return true;
+    case SDL_CONTROLLERAXISMOTION:
+        controlAxis(event.caxis.axis, event.caxis.value / 32767.0f);
         return true;
     case SDL_APP_WILLENTERBACKGROUND:
         leave(true);
@@ -968,12 +1309,15 @@ void padEnd(SDL_Renderer* renderer)
     SDL_RenderSetViewport(renderer, nullptr);
     keepCover(renderer);
     makeAtlas(renderer);
+    drawTalk(renderer);
     if (menuOpen) {
         drawMenu(renderer);
     } else {
         drawTags(renderer);
+        drawNote(renderer);
         drawKnobs(renderer);
     }
+    drawPointer(renderer);
     if (savedNoteUntil > SDL_GetTicks()) {
         text(renderer, "SAVED", picture.x + picture.w - textWidth("SAVED", 13 * unit) - 8 * unit, picture.y + 6 * unit, 13 * unit, { 255, 214, 120, 200 });
     }
@@ -1042,6 +1386,19 @@ void padHurt(int damage, bool hero)
     if (active && damage > 0) padPhoneBump(hero ? 1 : 0);
 }
 
+void padNote(const char* text)
+{
+    if (!active || text == nullptr) return;
+    std::string words = plain(text);
+    if (words.empty()) return;
+    // Lines that come together stay together.
+    Uint32 now = SDL_GetTicks();
+    static Uint32 last = 0;
+    note = now - last < 250 && note.size() + words.size() < 160 && noteUntil > now ? note + "  " + words : words;
+    last = now;
+    noteUntil = now + 2600 + static_cast<Uint32>(note.size()) * 35;
+}
+
 // Everything waits here while the phone is folded or the app is away.
 static void standStill(SDL_Renderer* renderer)
 {
@@ -1057,6 +1414,7 @@ static void standStill(SDL_Renderer* renderer)
     while ((away || folded) && !here) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_CONTROLLERBUTTONDOWN && folded && !away) here = true;
             if (event.type == SDL_APP_WILLENTERBACKGROUND) away = true;
             if (event.type == SDL_APP_DIDENTERFOREGROUND) away = false;
             if (event.type == SDL_FINGERUP && folded && !away) here = true;

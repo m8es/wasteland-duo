@@ -229,4 +229,25 @@ int padActionMenuNumbers(const int* items, int count, int objectType)
 
 void padHostPause(bool) { }
 
+bool padHostTalk(PadTalk* talk)
+{
+    int replyId, answerId;
+    if (!padTalking() || !padDialogText(&talk->reply, &talk->answers, &replyId, &answerId)) return false;
+    Window* reply = PAD_FINDWINDOW(replyId);
+    Window* answers = PAD_FINDWINDOW(answerId);
+    if (reply == nullptr || answers == nullptr || ((reply->flags | answers->flags) & WINDOW_HIDDEN) != 0) return false;
+    // Nothing may lie over the two.
+    for (int i = padWindowCount() - 1; i > 0; i--) {
+        Window* w = padWindowAt(i);
+        if ((w->flags & WINDOW_HIDDEN) != 0) continue;
+        if (w != reply && w != answers) return false;
+        break;
+    }
+    talk->left = std::min(PAD_LEFT(reply->rect), PAD_LEFT(answers->rect));
+    talk->right = std::max(PAD_RIGHT(reply->rect), PAD_RIGHT(answers->rect));
+    talk->top = PAD_TOP(reply->rect);
+    talk->bottom = PAD_BOTTOM(answers->rect);
+    return true;
+}
+
 } // namespace fallout

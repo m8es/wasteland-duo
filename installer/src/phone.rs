@@ -176,8 +176,7 @@ pub async fn copy_game(provider: &dyn IdeviceProvider, app: &str, game: &Game, t
             return Err("Stopped. The next try goes on where this one ended.".into());
         }
         if there.contains(&target) {
-            // Never write over a save that was made on the phone.
-            let same = item.save || (!item.text && afc.get_file_info(target.as_str()).await.is_ok_and(|i| i.size as u64 == item.bytes));
+            let same = !item.text && afc.get_file_info(target.as_str()).await.is_ok_and(|i| i.size as u64 == item.bytes);
             if same {
                 done += item.bytes;
                 continue;

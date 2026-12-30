@@ -29,6 +29,7 @@
 namespace fallout {
 bool padSaveToSlot(int slot);
 bool padMainMenuUp();
+bool padDialogText(std::string* reply, std::vector<std::string>* options, int* replyWindow, int* optionWindow);
 int padWindowCount();
 Window* padWindowAt(int index);
 bool padMouseEnabled();

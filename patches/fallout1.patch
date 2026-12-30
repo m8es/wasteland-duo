@@ -213,6 +213,26 @@ index 8a24868..df83bc9 100644
          scr_set_objs(obj->sid, obj->data.critter.combat.whoHitMe, NULL);
          exec_script_proc(obj->sid, SCRIPT_PROC_DESTROY);
  
+diff --git a/src/game/display.cc b/src/game/display.cc
+index c5df11c..26997bd 100644
+--- a/src/game/display.cc
++++ b/src/game/display.cc
+@@ -1,5 +1,7 @@
+ #include "game/display.h"
+ 
++#include "pad.h"
++
+ #include <string.h>
+ 
+ #include "game/art.h"
+@@ -195,6 +197,7 @@ void display_print(char* str)
+     if (!disp_init) {
+         return;
+     }
++    padNote(str);
+ 
+     int oldFont = text_curr();
+     text_font(DISPLAY_MONITOR_FONT);
 diff --git a/src/game/game.cc b/src/game/game.cc
 index c01b514..45113b3 100644
 --- a/src/game/game.cc
@@ -242,10 +262,20 @@ index c01b514..45113b3 100644
      palette_init();
  
 diff --git a/src/game/gdialog.cc b/src/game/gdialog.cc
-index 9d94f05..ba82764 100644
+index 9d94f05..cb3cedf 100644
 --- a/src/game/gdialog.cc
 +++ b/src/game/gdialog.cc
-@@ -822,7 +822,10 @@ int scr_dialogue_init(int headFid, int reaction)
+@@ -4,6 +4,9 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#include <string>
++#include <vector>
++
+ #include "game/actions.h"
+ #include "game/combat.h"
+ #include "game/combatai.h"
+@@ -822,7 +825,10 @@ int scr_dialogue_init(int headFid, int reaction)
      gmouse_disable_scrolling();
  
      if (headFid == -1) {
@@ -257,6 +287,25 @@ index 9d94f05..ba82764 100644
      } else {
          gDialogMusicVol = -1;
          gsound_background_stop();
+@@ -4147,4 +4153,18 @@ static int about_lookup_name(const char* search)
+     return 0;
+ }
+ 
++// What is said and what can be answered, for the large letters of the touch
++// controls. False when another screen is in front.
++bool padDialogText(std::string* reply, std::vector<std::string>* options, int* replyWindow, int* optionWindow)
++{
++    if (gdReenterLevel <= 0 || gReplyWin == -1 || gOptionWin == -1) return false;
++    if (dialogue_switch_mode != 0 && dialogue_switch_mode != 1) return false;
++    *reply = dialogBlock.replyText;
++    options->clear();
++    for (int index = 0; index < gdNumOptions; index++) options->push_back(dialogBlock.options[index].text);
++    *replyWindow = gReplyWin;
++    *optionWindow = gOptionWin;
++    return true;
++}
++
+ } // namespace fallout
 diff --git a/src/game/gmouse.cc b/src/game/gmouse.cc
 index 73dfd7a..6a7828c 100644
 --- a/src/game/gmouse.cc

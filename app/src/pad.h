@@ -66,6 +66,7 @@ void padArrived(); // a map was loaded, but not by loading a save
 void padSpot(); // the engine's loop is at a point where saving is fine
 void padFight(); // a fight is about to begin
 void padHurt(int damage, bool hero); // a blow landed
+void padNote(const char* text); // a line for the small green screen
 
 // Answered by the game's own part.
 PadScene padHostScene();
@@ -86,5 +87,11 @@ void padHostPause(bool paused);
 std::string padHostAttackName();
 bool padHostSave(int slot); // counted from 0
 bool padHostMainMenu();
+struct PadTalk {
+    std::string reply;
+    std::vector<std::string> answers;
+    int left, top, right, bottom; // the place of the two text windows
+};
+bool padHostTalk(PadTalk* talk); // false: nobody talks, or something is in front
 
 } // namespace fallout

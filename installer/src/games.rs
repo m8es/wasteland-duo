@@ -17,7 +17,6 @@ pub struct Game {
     pub engine: u8,
     pub order: u32,
     pub bytes: u64,
-    pub saves: usize,
 }
 
 pub struct Item {
@@ -27,7 +26,6 @@ pub struct Item {
     pub bytes: u64,
     /// Windows line endings have to go: the phone's reader keeps them.
     pub text: bool,
-    pub save: bool,
 }
 
 struct Known {
@@ -117,11 +115,9 @@ pub fn look_at(dir: &Path) -> Option<Game> {
         engine,
         order,
         bytes: 0,
-        saves: 0,
     };
     let items = files(&game);
     game.bytes = items.iter().map(|i| i.bytes).sum();
-    game.saves = items.iter().filter(|i| i.save && i.to.to_lowercase().ends_with("/save.dat")).count();
     Some(game)
 }
 
@@ -219,7 +215,7 @@ pub fn files(game: &Game) -> Vec<Item> {
         if child(&game.path, name).is_none() {
             if let Some(from) = setting(&game.path, key) {
                 let bytes = fs::metadata(&from).map(|m| m.len()).unwrap_or(0);
-                items.push(Item { from, to: name.into(), bytes, text: false, save: false });
+                items.push(Item { from, to: name.into(), bytes, text: false });
             }
         }
     }
@@ -266,8 +262,11 @@ fn walk(dir: &Path, prefix: &str, engine: u8, items: &mut Vec<Item>) {
         if prefix.is_empty() && !["dat", "ini", "cfg"].contains(&kind) {
             continue;
         }
-        let save = to.to_lowercase().contains("savegame/");
-        items.push(Item { from: path, bytes: meta.len(), text: engine == 1 && !save && TEXT_KINDS.contains(&kind), to, save });
+        // Saves stay on the PC: the phone starts fresh (Jeremy's choice).
+        if to.to_lowercase().contains("savegame/") {
+            continue;
+        }
+        items.push(Item { from: path, bytes: meta.len(), text: engine == 1 && TEXT_KINDS.contains(&kind), to });
     }
 }
 
@@ -319,10 +318,10 @@ mod tests {
 
         let a = look_at(&one).unwrap();
         let b = look_at(&two).unwrap();
-        assert_eq!((a.engine, a.folder.as_str(), a.saves), (1, "Fallout Fixt", 1));
-        assert_eq!((b.engine, b.folder.as_str(), b.saves), (2, "Fallout 2 Restoration", 1));
+        assert_eq!((a.engine, a.folder.as_str()), (1, "Fallout Fixt"));
+        assert_eq!((b.engine, b.folder.as_str()), (2, "Fallout 2 Restoration"));
         let names: Vec<String> = files(&a).into_iter().map(|i| i.to).collect();
-        assert_eq!(names.len(), 4, "{names:?}");
+        assert_eq!(names.len(), 3, "{names:?}");
         assert!(files(&a).iter().any(|i| i.text));
         assert!(!files(&b).iter().any(|i| i.text));
 
@@ -337,7 +336,7 @@ mod tests {
         fs::write(one.join("fallout.cfg"), "[sound]\r\nmusic_path1=..\\data\\sound\\music\\\r\n[system]\r\nmaster_dat=..\\master.dat\r\ncritter_dat=..\\critter.dat\r\n").unwrap();
         let mut names: Vec<String> = files(&look_at(&one).unwrap()).into_iter().map(|i| i.to).collect();
         names.sort();
-        assert_eq!(names, ["DATA/SAVEGAME/SLOT01/SAVE.DAT", "DATA/a.lst", "DATA/sound/music/01HUB.ACM", "critter.dat", "master.dat"]);
+        assert_eq!(names, ["DATA/a.lst", "DATA/sound/music/01HUB.ACM", "critter.dat", "master.dat"]);
 
         let mut seen = HashSet::new();
         let mut found = Vec::new();

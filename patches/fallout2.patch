@@ -107,6 +107,26 @@ index 105ada4..9e09574 100644
      critterAdjustHitPoints(target, -damage);
  
      if (target == gDude) {
+diff --git a/src/display_monitor.cc b/src/display_monitor.cc
+index b613310..0154cc9 100644
+--- a/src/display_monitor.cc
++++ b/src/display_monitor.cc
+@@ -1,5 +1,7 @@
+ #include "display_monitor.h"
+ 
++#include "pad.h"
++
+ #include <string.h>
+ 
+ #include <fstream>
+@@ -234,6 +236,7 @@ void displayMonitorAddMessage(const char* str)
+     if (!gDisplayMonitorInitialized || str == nullptr) {
+         return;
+     }
++    padNote(str);
+ 
+     // SFALL
+     consoleFileAddMessage(str);
 diff --git a/src/game.cc b/src/game.cc
 index a1663fb..5f5de83 100644
 --- a/src/game.cc
@@ -122,6 +142,37 @@ index a1663fb..5f5de83 100644
      if (*highResPatchDatPath != '\0' && compat_access(highResPatchDatPath, 0) == 0) {
          debugPrint("Loading HRP data mod: %s\n", highResPatchDatPath);
          dbOpen(highResPatchDatPath);
+diff --git a/src/game_dialog.cc b/src/game_dialog.cc
+index d06e75f..7becf77 100644
+--- a/src/game_dialog.cc
++++ b/src/game_dialog.cc
+@@ -5,6 +5,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <string>
++#include <vector>
+ #include <unordered_map>
+ 
+ #include "actions.h"
+@@ -5033,4 +5034,18 @@ static void gameDialogHighlightsExit()
+     _lowerHighlightFrmImage.unlock();
+ }
+ 
++// What is said and what can be answered, for the large letters of the touch
++// controls. False when another screen is in front.
++bool padDialogText(std::string* reply, std::vector<std::string>* options, int* replyWindow, int* optionWindow)
++{
++    if (_gdReenterLevel <= 0 || gameDialogReplyWindow == -1 || gameDialogOptionsWindow == -1) return false;
++    if (dialogMode != GAME_DIALOG_MODE_TALK) return false;
++    *reply = dialogReplyText;
++    options->clear();
++    for (int index = 0; index < gameDialogOptionEntriesLength; index++) options->push_back(dialogOptionEntries[index].text);
++    *replyWindow = gameDialogReplyWindow;
++    *optionWindow = gameDialogOptionsWindow;
++    return true;
++}
++
+ } // namespace fallout
 diff --git a/src/game_mouse.cc b/src/game_mouse.cc
 index 7de959d..3a3c2a7 100644
 --- a/src/game_mouse.cc
