@@ -664,7 +664,7 @@ index b3c6be7..67afa7d 100644
 +
  } // namespace fallout
 diff --git a/src/game/loadsave.cc b/src/game/loadsave.cc
-index 62b03b2..dab412b 100644
+index 62b03b2..fbd58de 100644
 --- a/src/game/loadsave.cc
 +++ b/src/game/loadsave.cc
 @@ -1,5 +1,7 @@
@@ -770,6 +770,15 @@ index 62b03b2..dab412b 100644
      // Maintain original position in original resolution, otherwise center it.
      int commentWindowX = screenGetWidth() != 640
          ? (screenGetWidth() - ginfo[LOAD_SAVE_FRM_BOX].width) / 2
+@@ -2305,6 +2350,8 @@ static int EndLoad(DB_FILE* stream)
+     critter_pc_set_name(LSData[slot_cursor].characterName);
+     intface_redraw();
+     refresh_box_bar_win();
++    // Start with the hero in the middle, not under a button.
++    tile_set_center(obj_dude->tile, TILE_SET_CENTER_REFRESH_WINDOW);
+     tile_refresh_display();
+     if (isInCombat()) {
+         scripts_request_combat(NULL);
 diff --git a/src/game/main.cc b/src/game/main.cc
 index 4f8efc1..fe736e1 100644
 --- a/src/game/main.cc

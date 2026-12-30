@@ -107,6 +107,21 @@ index 105ada4..9e09574 100644
      critterAdjustHitPoints(target, -damage);
  
      if (target == gDude) {
+diff --git a/src/game.cc b/src/game.cc
+index a1663fb..5f5de83 100644
+--- a/src/game.cc
++++ b/src/game.cc
+@@ -1445,6 +1445,10 @@ static int gameDbInit()
+     }
+ 
+     const char* highResPatchDatPath = settings.system.f2_res_dat_path.c_str();
++    // The Restoration Project keeps it among its mods.
++    if (compat_access(highResPatchDatPath, 0) != 0 && compat_access("mods\\f2_res.dat", 0) == 0) {
++        highResPatchDatPath = "mods\\f2_res.dat";
++    }
+     if (*highResPatchDatPath != '\0' && compat_access(highResPatchDatPath, 0) == 0) {
+         debugPrint("Loading HRP data mod: %s\n", highResPatchDatPath);
+         dbOpen(highResPatchDatPath);
 diff --git a/src/game_mouse.cc b/src/game_mouse.cc
 index 7de959d..3a3c2a7 100644
 --- a/src/game_mouse.cc
@@ -373,7 +388,7 @@ index e047fec..6c85639 100644
                          barterDisplayTables(win, nullptr, bartererTable, -1);
                      } else {
 diff --git a/src/loadsave.cc b/src/loadsave.cc
-index 802d0d0..1cd5156 100644
+index 802d0d0..5e36a3c 100644
 --- a/src/loadsave.cc
 +++ b/src/loadsave.cc
 @@ -1,5 +1,8 @@
@@ -440,6 +455,15 @@ index 802d0d0..1cd5156 100644
      // Maintain original position in original resolution, otherwise center it.
      int commentWindowX = screenGetWidth() != 640
          ? (screenGetWidth() - _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth()) / 2
+@@ -2694,6 +2731,8 @@ static int _EndLoad(File* stream)
+     dudeSetName(_LSData[_slot_cursor].characterName);
+     interfaceBarRefresh();
+     indicatorBarRefresh();
++    // Start with the hero in the middle, not under a button.
++    tileSetCenter(gDude->tile, TILE_SET_CENTER_REFRESH_WINDOW);
+     tileWindowRefresh();
+     if (isInCombat()) {
+         scriptsRequestCombat(nullptr);
 diff --git a/src/main.cc b/src/main.cc
 index 1a82f92..e0ca94d 100644
 --- a/src/main.cc
@@ -616,6 +640,20 @@ index c98584a..5b9dbfb 100644
      MouseData mouseData;
      if (!mouseDeviceGetData(&mouseData)) {
          mouseData.x = 0;
+diff --git a/src/sfall_arrays.cc b/src/sfall_arrays.cc
+index da57b3d..b7e60e3 100644
+--- a/src/sfall_arrays.cc
++++ b/src/sfall_arrays.cc
+@@ -1085,7 +1085,8 @@ bool sfallArraysLoad(File* stream)
+     }
+ 
+     int count;
+-    if (fileRead(&count, sizeof(count), 1, stream) != 1) return false;
++    // Saves of an sfall before 3.4 without arrays end after the first number.
++    if (fileRead(&count, sizeof(count), 1, stream) != 1) return true;
+     if (count <= 0) return true;
+     if (count > ARRAY_MAX_SIZE) return false; // sanity bound against corrupt data
+ 
 diff --git a/src/svga.cc b/src/svga.cc
 index b41c167..22544af 100644
 --- a/src/svga.cc

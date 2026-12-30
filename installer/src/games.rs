@@ -1,7 +1,7 @@
 //! Finds the games on this PC and lists the files the phone needs.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -228,6 +228,17 @@ pub fn files(game: &Game) -> Vec<Item> {
             walk(&music, "data/sound/music", game.engine, &mut items);
         }
     }
+    // The phone tells DATA and data apart: one spelling for each folder.
+    let mut spelling: HashMap<String, String> = HashMap::new();
+    for item in &mut items {
+        let parts: Vec<&str> = item.to.split('/').collect();
+        let mut to = String::new();
+        for part in &parts[..parts.len() - 1] {
+            let next = format!("{to}{part}");
+            to = spelling.entry(next.to_lowercase()).or_insert(next).clone() + "/";
+        }
+        item.to = to + parts[parts.len() - 1];
+    }
     // Small things first, so that a wrong folder shows early.
     items.sort_by_key(|i| i.bytes);
     items
@@ -326,7 +337,7 @@ mod tests {
         fs::write(one.join("fallout.cfg"), "[sound]\r\nmusic_path1=..\\data\\sound\\music\\\r\n[system]\r\nmaster_dat=..\\master.dat\r\ncritter_dat=..\\critter.dat\r\n").unwrap();
         let mut names: Vec<String> = files(&look_at(&one).unwrap()).into_iter().map(|i| i.to).collect();
         names.sort();
-        assert_eq!(names, ["DATA/SAVEGAME/SLOT01/SAVE.DAT", "DATA/a.lst", "critter.dat", "data/sound/music/01HUB.ACM", "master.dat"]);
+        assert_eq!(names, ["DATA/SAVEGAME/SLOT01/SAVE.DAT", "DATA/a.lst", "DATA/sound/music/01HUB.ACM", "critter.dat", "master.dat"]);
 
         let mut seen = HashSet::new();
         let mut found = Vec::new();
