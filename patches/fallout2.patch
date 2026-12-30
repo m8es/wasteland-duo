@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 4a41021..cd43574 100644
+index 4a41021..bd05bf8 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -330,6 +330,9 @@ set(FALLOUT_PLATFORM_SOURCES
@@ -54,7 +54,20 @@ index 4a41021..cd43574 100644
              XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
          )
  
-@@ -537,6 +545,15 @@ target_link_libraries(${EXECUTABLE_NAME} ${SDL2_LIBRARIES})
+@@ -466,7 +474,11 @@ if(APPLE)
+         set(MACOSX_BUNDLE_DISPLAY_NAME "Fallout II")
+     endif()
+ 
+-    set(MACOSX_BUNDLE_GUI_IDENTIFIER "com.alexbatalov.fallout2-ce")
++    if(WASTELAND_DUO)
++        set(MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.m8es.wastelandduo")
++    else()
++        set(MACOSX_BUNDLE_GUI_IDENTIFIER "com.alexbatalov.fallout2-ce")
++    endif()
+     set(MACOSX_BUNDLE_SHORT_VERSION_STRING "1.3.0")
+     set(MACOSX_BUNDLE_BUNDLE_VERSION "1.3.0")
+ endif()
+@@ -537,6 +549,15 @@ target_link_libraries(${EXECUTABLE_NAME} ${SDL2_LIBRARIES})
  target_link_libraries(${EXECUTABLE_NAME} ${SDL2_MAIN_LIBRARIES})
  target_include_directories(${EXECUTABLE_NAME} PRIVATE ${SDL2_INCLUDE_DIRS})
  

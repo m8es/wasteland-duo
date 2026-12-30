@@ -38,6 +38,8 @@ jobs:
         run: |
           app=$(find build -name '*.app' -type d | grep iphoneos | head -1)
           ls -la "$app"; plutil -p "$app/Info.plist"
+          # The installer looks for the app by this name.
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$(sed -n 's/^pub const APP: &str = "\(.*\)";/\1/p' installer/src/phone.rs)"
           mkdir -p out/Payload && cp -R "$app" "out/Payload/Wasteland Duo.app"
           (cd out && zip -qr "Wasteland Duo.ipa" Payload && rm -r Payload)
       - uses: actions/upload-artifact@v4
