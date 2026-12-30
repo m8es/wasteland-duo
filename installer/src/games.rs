@@ -69,13 +69,24 @@ fn engine_of(master: &Path) -> Option<u8> {
     Some(if u32::from_le_bytes(last) as u64 == size { 2 } else { 1 })
 }
 
+/// A line of the game's own settings. Large mods name the file after themselves.
+fn value_of(dir: &Path, key: &str) -> Option<String> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|k| k.eq_ignore_ascii_case("cfg"))).collect();
+    // "fallout2.cfg" may be left over from the game around the mod.
+    files.sort_by_key(|p| (p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("fallout")), p.clone()));
+    files.iter().find_map(|cfg| {
+        let text = fs::read(cfg).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        let find = |key: &str| text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case(key)).map(|(_, v)| v.trim().to_string()));
+        find("master_dat")?;
+        find(key)
+    })
+}
+
 /// Where the game's own settings say a file or folder is. Fixt, for one, sits
 /// in a folder inside the game and points at the archives beside it.
 fn setting(dir: &Path, key: &str) -> Option<PathBuf> {
-    let cfg = child(dir, "fallout.cfg").or_else(|| child(dir, "fallout2.cfg"))?;
-    let text = fs::read(cfg).ok()?;
-    let text = String::from_utf8_lossy(&text);
-    let value = text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case(key)).map(|(_, v)| v.trim().to_string()))?;
+    let value = value_of(dir, key)?;
     let mut path = dir.to_path_buf();
     for part in value.split(['\\', '/']).filter(|p| !p.is_empty() && *p != ".") {
         if part == ".." {
@@ -284,7 +295,13 @@ pub fn without_returns(data: Vec<u8>) -> Vec<u8> {
 }
 
 pub fn card(game: &Game) -> String {
-    format!("{}\n{}\n{}\n{}\n", game.title, game.engine, game.note, game.order)
+    let mut card = format!("{}\n{}\n{}\n{}\n", game.title, game.engine, game.note, game.order);
+    for key in ["master_patches", "critter_patches"] {
+        if let Some(value) = value_of(&game.path, key).filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("data") && !v.contains([':', '\\', '/'])) {
+            card += &format!("{key}={value}\n");
+        }
+    }
+    card
 }
 
 #[cfg(test)]
@@ -337,6 +354,9 @@ mod tests {
         let mut names: Vec<String> = files(&look_at(&one).unwrap()).into_iter().map(|i| i.to).collect();
         names.sort();
         assert_eq!(names, ["DATA/a.lst", "DATA/sound/music/01HUB.ACM", "critter.dat", "master.dat"]);
+
+        fs::write(one.join("mod.cfg"), "[system]\r\nmaster_dat=..\\master.dat\r\ncritter_patches=mod_critter.dat\r\n").unwrap();
+        assert_eq!(card(&a), "Fallout\n1\nWith Fixt, 1997\n10\ncritter_patches=mod_critter.dat\n");
 
         let mut seen = HashSet::new();
         let mut found = Vec::new();

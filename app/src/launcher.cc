@@ -3,7 +3,8 @@
 // Every game is a folder with the player's own files. The installer adds a
 // small file "duo.txt" to it: the title in the first line, the engine (1 for
 // Fallout, 2 for Fallout 2) in the second, a few words in the third, and a
-// number for the order in the fourth.
+// number for the order in the fourth. Lines after that go into the [system]
+// part of the engine's settings.
 #include <SDL.h>
 #include <SDL_main.h>
 
@@ -44,6 +45,7 @@ using namespace fallout;
 namespace {
 
 struct Game {
+    std::string system;
     std::string folder, title, words;
     int engine = 0, order = 100;
     SDL_Texture* cover = nullptr;
@@ -104,6 +106,8 @@ void findGames(const std::string& home)
             game.words = line(file);
             std::string order = line(file);
             if (!order.empty()) game.order = atoi(order.c_str());
+            // Where a mod keeps its files, as "critter_patches=mod.dat".
+            for (std::string more = line(file); !more.empty(); more = line(file)) game.system += more + "\n";
             fclose(file);
         }
         // While the installer is still copying, the game isn't there yet.
@@ -370,6 +374,7 @@ void settings(const Game& game)
     if (access(path.c_str(), F_OK) == 0) return;
     if (FILE* file = fopen(path.c_str(), "w")) {
         fputs("[preferences]\nrunning=1\nitem_highlight=1\nsubtitles=1\nplayer_speed=0\ncombat_speed=25\n", file);
+        if (!game.system.empty()) fprintf(file, "[system]\n%s", game.system.c_str());
         fclose(file);
     }
 }
