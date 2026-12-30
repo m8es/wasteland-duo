@@ -71,6 +71,7 @@ namespace {
 
     std::deque<Step> steps;
     Uint32 stepAt = 0;
+    int stepReads = 0;
     bool running = false, finished = false;
     int mouseX = 320, mouseY = 240, mouseButtons = 0;
     PadPress press = kPressNone;
@@ -247,6 +248,7 @@ namespace {
         snapY = static_cast<int>(downY);
         hit = padHostHit(snapX, snapY, &snapX, &snapY);
         snapped = true;
+        if (getenv("PAD_LOG") != nullptr) printf("pad: hit %d -> %d,%d\n", hit, snapX, snapY);
 
         if (hit == kHitButton || hit == kHitNothing) {
             press = kPressNone;
@@ -750,7 +752,10 @@ bool padMouse(int* x, int* y, int* buttons, int* wheelX, int* wheelY)
         }
         if (steps.empty()) press = kPressNone;
     }
-    if (running && !steps.empty() && now - stepAt >= steps.front().ms) {
+    stepReads++;
+    // The engine must have seen each step: leaving one button, arriving at the
+    // next and pressing it take it several looks.
+    if (running && !steps.empty() && now - stepAt >= steps.front().ms && stepReads > (steps.front().ms == 0 ? 0 : steps.front().buttons == 0 ? 4 : 2)) {
         finished = steps.front().last;
         steps.pop_front();
         running = false;
@@ -763,6 +768,7 @@ bool padMouse(int* x, int* y, int* buttons, int* wheelX, int* wheelY)
         }
         mouseButtons = step.buttons;
         stepAt = now;
+        stepReads = 0;
         running = true;
     }
     *x = mouseX;

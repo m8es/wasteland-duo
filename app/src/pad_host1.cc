@@ -42,7 +42,6 @@ static bool padTalking() { return dialog_active(); }
 #define PAD_DOWN(b) (b)->lefMouseDownEventCode
 #define PAD_ISO display_win
 #define PAD_BAR interfaceWindow
-#define PAD_TOPWINDOW win_get_top_win
 #define PAD_FINDWINDOW GNW_find
 #define PAD_SCROLL map_scroll
 #define PAD_POINT mouse_set_position

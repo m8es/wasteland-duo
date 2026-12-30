@@ -656,6 +656,20 @@ index 62b03b2..5a28fa0 100644
      // Maintain original position in original resolution, otherwise center it.
      int commentWindowX = screenGetWidth() != 640
          ? (screenGetWidth() - ginfo[LOAD_SAVE_FRM_BOX].width) / 2
+diff --git a/src/game/main.cc b/src/game/main.cc
+index 4f8efc1..ea58e46 100644
+--- a/src/game/main.cc
++++ b/src/game/main.cc
+@@ -125,7 +125,8 @@ int gnw_main(int argc, char** argv)
+                 if (select_character() == 2) {
+                     gmovie_play(MOVIE_OVRINTRO, GAME_MOVIE_STOP_MUSIC);
+                     roll_set_seed(-1);
+-                    main_load_new(mainMap);
++                    // PAD_MAP: another place to begin, for play-testing.
++                    main_load_new(getenv("PAD_MAP") != NULL ? getenv("PAD_MAP") : mainMap);
+                     main_game_loop();
+                     palette_fade_to(white_palette);
+ 
 diff --git a/src/game/mainmenu.cc b/src/game/mainmenu.cc
 index 292bdf0..1e76a36 100644
 --- a/src/game/mainmenu.cc

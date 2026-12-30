@@ -42,7 +42,6 @@ static bool padTalking() { return in(GameMode::kDialog) || in(GameMode::kBarter)
 #define PAD_DOWN(b) (b)->leftMouseDownEventCode
 #define PAD_ISO gIsoWindow
 #define PAD_BAR gInterfaceBarWindow
-#define PAD_TOPWINDOW windowGetAtPoint
 #define PAD_FINDWINDOW windowGetWindow
 #define PAD_SCROLL mapScroll
 #define PAD_POINT _mouse_set_position

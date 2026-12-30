@@ -25,6 +25,17 @@ namespace {
         return nullptr;
     }
 
+    // The window under a point. The engines' own search also finds hidden ones.
+    int windowUnder(int x, int y)
+    {
+        for (int i = padWindowCount() - 1; i >= 0; i--) {
+            Window* w = padWindowAt(i);
+            if ((w->flags & WINDOW_HIDDEN) != 0) continue;
+            if (x >= PAD_LEFT(w->rect) && x <= PAD_RIGHT(w->rect) && y >= PAD_TOP(w->rect) && y <= PAD_BOTTOM(w->rect)) return w->id;
+        }
+        return -1;
+    }
+
     // The front window that isn't part of the walking view.
     Window* coveringWindow()
     {
@@ -129,9 +140,16 @@ PadHit padHostHit(int x, int y, int* outX, int* outY)
     *outY = y;
     PadScene scene = padHostScene();
     Window* front = scene == kSceneMap || scene == kSceneTurn || scene == kSceneWait ? nullptr : coveringWindow();
-    int topId = PAD_TOPWINDOW(x, y);
+    int topId = windowUnder(x, y);
 
     if (getenv("PAD_LOG") != nullptr) printf("pad: at %d,%d window %d scene %d front %d\n", x, y, topId, scene, front != nullptr ? front->id : -1);
+    if (getenv("PAD_WINS") != nullptr) {
+        for (int i = padWindowCount() - 1; i > 0; i--) {
+            Window* w = padWindowAt(i);
+            printf("  win %d flags %x %d,%d-%d,%d\n", w->id, w->flags, PAD_LEFT(w->rect), PAD_TOP(w->rect), PAD_RIGHT(w->rect), PAD_BOTTOM(w->rect));
+            for (Button* b = w->buttonListHead; b != nullptr; b = b->next) printf("    down %d up %d at %d,%d-%d,%d\n", PAD_DOWN(b), b->leftMouseUpEventCode, PAD_LEFT(b->rect), PAD_TOP(b->rect), PAD_RIGHT(b->rect), PAD_BOTTOM(b->rect));
+        }
+    }
     if (scene == kSceneMap || scene == kSceneTurn) {
         if (topId == PAD_ISO) return kHitMap;
     }
@@ -139,6 +157,7 @@ PadHit padHostHit(int x, int y, int* outX, int* outY)
     Window* top = PAD_FINDWINDOW(topId);
     if (top != nullptr && topId != PAD_ISO && topId != 0) {
         if (Button* b = buttonNear(top, x, y, 14, outX, outY)) {
+            if (getenv("PAD_LOG") != nullptr) printf("pad: button down %d bag %d window %d\n", PAD_DOWN(b), padBagOpen(), top->id);
             return isItem(b) ? kHitItem : kHitButton;
         }
         if (buttonOfLabel(top, x, y, outX, outY)) return kHitButton;
