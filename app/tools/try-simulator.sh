@@ -11,7 +11,7 @@ picture() {
         within 40 xcrun simctl io "$id" screenshot --display="$d" "shots/$1-$d.png" 2>&1 | tail -1
         [ -s "shots/$1-$d.png" ] || continue
         sips -Z 900 -s format jpeg -s formatOptions 60 "shots/$1-$d.png" --out /tmp/p.jpg >/dev/null
-        { set +x; echo "PICTURE $1-$d.jpg"; base64 -i /tmp/p.jpg | fold -w 200; echo; echo "END"; set -x; } 2>/dev/null
+        { set +x; sleep 1; echo "PICTURE $1-$d.jpg"; base64 -i /tmp/p.jpg | fold -w 200; echo; echo "END"; sleep 1; set -x; } 2>/dev/null
     done
 }
 container() { within 40 xcrun simctl get_app_container "$id" $bundle data 2>/dev/null; }
@@ -47,7 +47,12 @@ within 30 xcrun simctl terminate "$id" $bundle
 within 90 xcrun simctl launch "$id" $bundle; echo "launch: $?"
 sleep 20
 picture 2
-for f in ~/Library/Logs/DiagnosticReports/*.ips; do [ -f "$f" ] && echo "== $f" && head -c 6000 "$f"; done
+for f in ~/Library/Logs/DiagnosticReports/fallout2*.ips; do [ -f "$f" ] && echo "== $f" && head -c 6000 "$f"; done
+# Unfolding it: what this Xcode offers for that.
+xcrun simctl help 2>&1 | tail -70
+xcrun simctl help ui 2>&1
+xcrun simctl help io 2>&1 | head -60
+strings "$(xcode-select -p)/usr/bin/simctl" /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/CoreSimulator | grep -iE "fold|posture|hinge" | sort -u | head -60
 within 60 xcrun simctl spawn "$id" log show --last 3m --predicate 'process == "fallout2-ce"' --style compact | grep -iv "coreui\|boring" | tail -40 | cut -c1-240
 within 60 xcrun simctl shutdown "$id"
 exit 0
