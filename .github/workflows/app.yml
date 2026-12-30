@@ -1,0 +1,57 @@
+name: iPhone app
+on:
+  push:
+    paths: ["app/**", "patches/**", "fetch.sh", ".github/workflows/app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Engines
+        run: ./fetch.sh
+      - name: Versions
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i ios
+          xcrun simctl list devicetypes | grep -i iphone | tail -12
+          xcrun simctl list runtimes
+      - name: ce.dat
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          cmake -G Ninja -S engines/fallout2 -B build-tools -DPHONE_DIR=$PWD/app -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_SOURCE_DIR_SDL2=$PWD/engines/sdl2 -DCMAKE_OSX_ARCHITECTURES=arm64
+          ninja -C build-tools ce-dat-tool
+          $(find build-tools -name ce-dat-tool -type f | head -1) create engines/fallout2/files/ce.dat app/ce.dat
+      - name: Build for the phone
+        run: |
+          cmake -G Xcode -S engines/fallout2 -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DWASTELAND_DUO=ON -DPHONE_DIR=$PWD/app -DFALLOUT1_DIR=$PWD/engines/fallout1 -DFETCHCONTENT_SOURCE_DIR_SDL2=$PWD/engines/sdl2 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+          set -o pipefail
+          cmake --build build-ios --config Release --target fallout2-ce -- -quiet 2>&1 | grep -vE "warning:|note:" | tail -80
+      - name: Pack
+        run: |
+          app=$(find build-ios -name '*.app' -type d | grep iphoneos | head -1)
+          ls -la "$app"; plutil -p "$app/Info.plist"
+          mkdir -p out/Payload && cp -R "$app" "out/Payload/Wasteland Duo.app"
+          (cd out && zip -qr "Wasteland Duo.ipa" Payload && rm -r Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iphone-app
+          path: out/*.ipa
+      - name: Build for the simulator
+        run: |
+          cmake -G Xcode -S engines/fallout2 -B build-sim -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DWASTELAND_DUO=ON -DPHONE_DIR=$PWD/app -DFALLOUT1_DIR=$PWD/engines/fallout1 -DFETCHCONTENT_SOURCE_DIR_SDL2=$PWD/engines/sdl2 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+          set -o pipefail
+          cmake --build build-sim --config Release --target fallout2-ce -- -quiet 2>&1 | grep -vE "warning:|note:" | tail -40
+      - name: Start it
+        run: ./app/tools/try-simulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator
+          path: shots/

@@ -1,0 +1,1053 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f341df7..f9566cc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -23,7 +23,11 @@ set(CMAKE_CXX_EXTENSIONS NO)
+ option(ASAN "Enable address sanitizer" OFF)
+ option(UBSAN "Enable undefined behaviour sanitizer" OFF)
+ 
+-if (ANDROID)
++if(WASTELAND_DUO)
++    # One of two engines in one app: a library in its own namespace.
++    add_library(${EXECUTABLE_NAME} STATIC)
++    target_compile_definitions(${EXECUTABLE_NAME} PRIVATE fallout=fallout1 WASTELAND_DUO=1)
++elseif (ANDROID)
+     add_library(${EXECUTABLE_NAME} SHARED)
+ else()
+     add_executable(${EXECUTABLE_NAME} WIN32 MACOSX_BUNDLE)
+@@ -39,6 +43,12 @@ if(UBSAN)
+ endif()
+ 
+ target_include_directories(${EXECUTABLE_NAME} PUBLIC src)
++target_include_directories(${EXECUTABLE_NAME} PRIVATE "${PHONE_DIR}/src")
++if(NOT WASTELAND_DUO)
++    find_package(ZLIB REQUIRED)
++endif()
++target_include_directories(${EXECUTABLE_NAME} PRIVATE ${ZLIB_INCLUDE_DIRS})
++target_link_libraries(${EXECUTABLE_NAME} ${ZLIB_LIBRARIES})
+ 
+ target_sources(${EXECUTABLE_NAME} PUBLIC
+     "src/game/actions.cc"
+@@ -269,10 +279,16 @@ target_sources(${EXECUTABLE_NAME} PUBLIC
+     "src/pointer_registry.cc"
+     "src/pointer_registry.h"
+     "src/plib/gnw/touch.cc"
++    "${PHONE_DIR}/src/pad.cc"
++    "${PHONE_DIR}/src/pad_host1.cc"
+     "src/plib/gnw/touch.h"
+ )
+ 
+-if(IOS)
++if(NOT WASTELAND_DUO)
++    target_sources(${EXECUTABLE_NAME} PUBLIC "${PHONE_DIR}/src/pad_phone.cc")
++endif()
++
++if(IOS AND NOT WASTELAND_DUO)
+     target_sources(${EXECUTABLE_NAME} PUBLIC
+         "src/platform/ios/paths.h"
+         "src/platform/ios/paths.mm"
+@@ -301,7 +317,7 @@ if (WIN32)
+     )
+ endif()
+ 
+-if(APPLE)
++if(APPLE AND NOT WASTELAND_DUO)
+     if(IOS)
+         set(RESOURCES
+             "os/ios/AppIcon.xcassets"
+@@ -345,7 +361,9 @@ if(APPLE)
+     set(MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0")
+ endif()
+ 
+-if((NOT ${CMAKE_SYSTEM_NAME} MATCHES "Linux") AND (NOT ${CMAKE_SYSTEM_NAME} MATCHES "FreeBSD") AND (NOT ${CMAKE_SYSTEM_NAME} MATCHES "OpenBSD"))
++if(WASTELAND_DUO)
++    # The other engine has brought it.
++elseif((NOT ${CMAKE_SYSTEM_NAME} MATCHES "Linux") AND (NOT ${CMAKE_SYSTEM_NAME} MATCHES "FreeBSD") AND (NOT ${CMAKE_SYSTEM_NAME} MATCHES "OpenBSD"))
+     add_subdirectory("third_party/sdl2")
+ else()
+     find_package(SDL2)
+@@ -354,13 +372,15 @@ endif()
+ add_subdirectory("third_party/adecode")
+ target_link_libraries(${EXECUTABLE_NAME} adecode::adecode)
+ 
+-add_subdirectory("third_party/fpattern")
++if(NOT WASTELAND_DUO)
++    add_subdirectory("third_party/fpattern")
++endif()
+ target_link_libraries(${EXECUTABLE_NAME} fpattern::fpattern)
+ 
+ target_link_libraries(${EXECUTABLE_NAME} ${SDL2_LIBRARIES})
+ target_include_directories(${EXECUTABLE_NAME} PRIVATE ${SDL2_INCLUDE_DIRS})
+ 
+-if(APPLE)
++if(APPLE AND NOT WASTELAND_DUO)
+     if(IOS)
+         install(TARGETS ${EXECUTABLE_NAME} DESTINATION "Payload")
+ 
+diff --git a/src/game/anim.cc b/src/game/anim.cc
+index 08fc4ac..b329061 100644
+--- a/src/game/anim.cc
++++ b/src/game/anim.cc
+@@ -288,7 +288,9 @@ static bool anim_in_bk = false;
+ static AnimationSad sad[ANIMATION_SAD_LIST_CAPACITY];
+ 
+ // 0x5566D4
+-static PathNode dad[2000];
++// Somebody shown out of a house looks for the way back in from open ground; 2000 was too few for that and they stayed in the doorway.
++#define PATH_NODES 8000
++static PathNode dad[PATH_NODES];
+ 
+ // 0x560314
+ static AnimationSequence anim_set[ANIMATION_SEQUENCE_LIST_CAPACITY];
+@@ -297,7 +299,7 @@ static AnimationSequence anim_set[ANIMATION_SEQUENCE_LIST_CAPACITY];
+ static unsigned char seen[5000];
+ 
+ // 0x54CA94
+-static PathNode child[2000];
++static PathNode child[PATH_NODES];
+ 
+ // 0x56B56C
+ static int curr_anim_counter;
+@@ -1789,7 +1791,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
+     child[0].field_C = EST(from, to);
+     child[0].field_10 = 0;
+ 
+-    for (int index = 1; index < 2000; index += 1) {
++    for (int index = 1; index < PATH_NODES; index += 1) {
+         child[index].tile = -1;
+     }
+ 
+@@ -1837,7 +1839,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
+ 
+         closedPathNodeListLength += 1;
+ 
+-        if (closedPathNodeListLength == 2000) {
++        if (closedPathNodeListLength == PATH_NODES) {
+             return 0;
+         }
+ 
+@@ -1858,7 +1860,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
+             }
+ 
+             int v25 = 0;
+-            for (; v25 < 2000; v25++) {
++            for (; v25 < PATH_NODES; v25++) {
+                 if (child[v25].tile == -1) {
+                     break;
+                 }
+@@ -1866,7 +1868,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
+ 
+             openPathNodeListLength += 1;
+ 
+-            if (openPathNodeListLength == 2000) {
++            if (openPathNodeListLength == PATH_NODES) {
+                 return 0;
+             }
+ 
+diff --git a/src/game/art.cc b/src/game/art.cc
+index 7269ae1..ba61d89 100644
+--- a/src/game/art.cc
++++ b/src/game/art.cc
+@@ -937,6 +937,9 @@ int art_data_size(int fid, int* sizePtr)
+         if (stream != NULL) {
+             Art art;
+             if (art_readFrameData(&art, stream) == 0) {
++                // some patch files leave the size in the header empty: at least the file's own length
++                int fileSize = db_filelength(stream) - 62;
++                if (art.dataSize < fileSize) art.dataSize = fileSize;
+                 *sizePtr = artGetDataSize(&art);
+                 result = 0;
+             }
+diff --git a/src/game/combat.cc b/src/game/combat.cc
+index 8a24868..e2a96e9 100644
+--- a/src/game/combat.cc
++++ b/src/game/combat.cc
+@@ -3622,6 +3622,17 @@ static void damage_object(Object* obj, int damage, bool animated, bool a4)
+     }
+ 
+     if ((obj->data.critter.combat.results & DAM_DEAD) != 0) {
++        // FIX: Outside of combat `whoHitMe` can still be what the save file had
++        // (-1 or an old combat id) and not an object: an explosion that kills
++        // such a critter gave its script a wild pointer.
++        if (obj->data.critter.combat.whoHitMe != NULL) {
++            Object* who = obj_find_first();
++            while (who != NULL && who != obj->data.critter.combat.whoHitMe) {
++                who = obj_find_next();
++            }
++            obj->data.critter.combat.whoHitMe = who;
++        }
++
+         scr_set_objs(obj->sid, obj->data.critter.combat.whoHitMe, NULL);
+         exec_script_proc(obj->sid, SCRIPT_PROC_DESTROY);
+ 
+diff --git a/src/game/game.cc b/src/game/game.cc
+index c01b514..45113b3 100644
+--- a/src/game/game.cc
++++ b/src/game/game.cc
+@@ -1,5 +1,7 @@
+ #include "game/game.h"
+ 
++#include "pad.h"
++
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -177,6 +179,15 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
+         config_exit(&resolutionConfig);
+     }
+ 
++    padInit();
++    if (padActive()) {
++        padViewSize(&(video_options.width), &(video_options.height));
++        video_options.scale = 1;
++#if !defined(__APPLE__)
++        video_options.fullscreen = false;
++#endif
++    }
++
+     initWindow(&video_options, flags);
+     palette_init();
+ 
+diff --git a/src/game/gdialog.cc b/src/game/gdialog.cc
+index 9d94f05..ba82764 100644
+--- a/src/game/gdialog.cc
++++ b/src/game/gdialog.cc
+@@ -822,7 +822,10 @@ int scr_dialogue_init(int headFid, int reaction)
+     gmouse_disable_scrolling();
+ 
+     if (headFid == -1) {
+-        gDialogMusicVol = gsound_background_volume_get_set(gDialogMusicVol / 2);
++        // CE: Half of what plays now. The original halved the value kept from the
++        // last conversation, -1 after anybody with a face, and the music went silent.
++        gDialogMusicVol = gsound_background_volume_get();
++        gsound_background_volume_set(gDialogMusicVol / 2);
+     } else {
+         gDialogMusicVol = -1;
+         gsound_background_stop();
+diff --git a/src/game/gmouse.cc b/src/game/gmouse.cc
+index 73dfd7a..6a7828c 100644
+--- a/src/game/gmouse.cc
++++ b/src/game/gmouse.cc
+@@ -1,7 +1,11 @@
+ #include "game/gmouse.h"
+ 
++#include "pad.h"
++#include "pad_host.h"
++
+ #include <assert.h>
+ #include <stdio.h>
++#include <algorithm>
+ #include <string.h>
+ 
+ #include "game/actions.h"
+@@ -1061,17 +1065,29 @@ void gmouse_handle_event(int mouseX, int mouseY, int mouseState)
+                 break;
+             }
+ 
+-            if (gmouse_3d_build_menu_frame(mouseX, mouseY, actionMenuItems, actionMenuItemsCount, scr_size.lrx - scr_size.ulx + 1, scr_size.lry - scr_size.uly - 99) == 0) {
++            int padChoice = GAME_MOUSE_ACTION_MENU_ITEM_CANCEL;
++            if (padActive()) {
++                map_disable_bk_processes();
++                padChoice = padActionMenu(actionMenuItems, actionMenuItemsCount, FID_TYPE(target->fid));
++                map_enable_bk_processes();
++                mouse_set_position(mouseX, mouseY);
++            }
++
++            if (padActive() || gmouse_3d_build_menu_frame(mouseX, mouseY, actionMenuItems, actionMenuItemsCount, scr_size.lrx - scr_size.ulx + 1, scr_size.lry - scr_size.uly - 99) == 0) {
+                 Rect v43;
+                 int fid = art_id(OBJ_TYPE_INTERFACE, 283, 0, 0, 0);
+                 // NOTE: Uninline.
+-                if (gmouse_3d_set_flat_fid(fid, &v43) == 0 && gmouse_3d_move_to(mouseX, mouseY, map_elevation, &v43) == 0) {
+-                    tile_refresh_rect(&v43, map_elevation);
+-                    map_disable_bk_processes();
+-
++                if (padActive() || gmouse_3d_set_flat_fid(fid, &v43) == 0 && gmouse_3d_move_to(mouseX, mouseY, map_elevation, &v43) == 0) {
+                     int v33 = mouseY;
+                     int actionIndex = 0;
+-                    while ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_UP) == 0) {
++                    if (padActive()) {
++                        actionMenuItems[0] = padChoice;
++                    } else {
++                        tile_refresh_rect(&v43, map_elevation);
++                    }
++                    map_disable_bk_processes();
++
++                    while (!padActive() && (mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_UP) == 0) {
+                         sharedFpsLimiter.mark();
+ 
+                         get_input();
+@@ -1641,7 +1657,8 @@ int gmouse_3d_build_pick_frame(int x, int y, int menuItem, int width, int height
+ 
+     int maxX = x + menuItemFrmWidth + arrowFrmWidth - 1;
+     int maxY = y + menuItemFrmHeight - 1;
+-    int shiftY = maxY - height + 2;
++    // never past the end of the picture, also when the pointer is beside the bar on a wide screen
++    int shiftY = std::clamp(maxY - height + 2, 0, std::max(gmouse_3d_pick_frame_height - arrowFrmHeight, 0));
+ 
+     if (maxX < width) {
+         menuItemFrmDest += arrowFrmWidth;
+@@ -1744,7 +1761,7 @@ int gmouse_3d_build_menu_frame(int x, int y, const int* menuItems, int menuItems
+     gmouse_3d_menu_frame->yOffsets[0] = gmouse_3d_menu_frame_height - 1;
+ 
+     int v60 = y + menuItemsLength * menuItemHeight - 1;
+-    int v24 = v60 - height + 2;
++    int v24 = std::clamp(v60 - height + 2, 0, std::max(gmouse_3d_menu_frame_height - arrowHeight, 0));
+     unsigned char* v22 = gmouse_3d_menu_frame_data;
+     unsigned char* v58 = v22;
+ 
+@@ -2298,6 +2315,11 @@ static int gmouse_3d_move_to(int x, int y, int elevation, Rect* a4)
+ // 0x445EB8
+ static int gmouse_check_scrolling(int x, int y, int cursor)
+ {
++    // A finger near the edge isn't a mouse pushed against it.
++    if (padActive()) {
++        return -1;
++    }
++
+     if (!gmouse_scrolling_enabled) {
+         return -1;
+     }
+diff --git a/src/game/gmovie.cc b/src/game/gmovie.cc
+index 9a01870..2ccfc97 100644
+--- a/src/game/gmovie.cc
++++ b/src/game/gmovie.cc
+@@ -119,6 +119,12 @@ int gmovie_play(int game_movie, int game_movie_flags)
+ 
+     int gameMovieWindowX = (screenGetWidth() - GAME_MOVIE_WINDOW_WIDTH) / 2;
+     int gameMovieWindowY = (screenGetHeight() - GAME_MOVIE_WINDOW_HEIGHT) / 2;
++    // Nothing but black beside the film on a wide screen: what was there took on wrong colors from the film's palette.
++    int back = win_add(0, 0, screenGetWidth(), screenGetHeight(), 0, WINDOW_MODAL);
++    if (back != -1) {
++        win_draw(back);
++    }
++
+     int win = win_add(gameMovieWindowX,
+         gameMovieWindowY,
+         GAME_MOVIE_WINDOW_WIDTH,
+@@ -233,6 +239,9 @@ int gmovie_play(int game_movie, int game_movie_flags)
+     }
+ 
+     win_delete(win);
++    if (back != -1) {
++        win_delete(back);
++    }
+ 
+     // CE: Destroying a window redraws only content it was covering (centered
+     // 640x480). This leads to everything outside this rect to remain black.
+diff --git a/src/game/intface.cc b/src/game/intface.cc
+index 9a726db..1387781 100644
+--- a/src/game/intface.cc
++++ b/src/game/intface.cc
+@@ -1,5 +1,7 @@
+ #include "game/intface.h"
+ 
++#include "platform_compat.h"
++
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -386,6 +388,50 @@ static unsigned char* inventoryButtonDown;
+ // 0x59B994
+ static unsigned char movePointBackground[90 * 5];
+ 
++// The art of the high resolution patch beside the bar, on wide screens.
++static int sideWindows[2] = { -1, -1 };
++
++static void sideShow()
++{
++    int width = (screenGetWidth() - INTERFACE_BAR_WIDTH) / 2;
++    static const char* names[2] = { "data/art/intrface/HR_IFACELFT2.FRM", "data/art/intrface/HR_IFACERHT2.FRM" };
++    if (width < 4 || width > 640) {
++        return;
++    }
++    for (int side = 0; side < 2; side++) {
++        if (sideWindows[side] == -1) {
++            FILE* stream = compat_fopen(names[side], "rb");
++            if (stream == NULL) {
++                return;
++            }
++            static unsigned char data[640 * 100];
++            fseek(stream, 74, SEEK_SET);
++            size_t got = fread(data, 1, sizeof(data), stream);
++            fclose(stream);
++            if (got != sizeof(data)) {
++                return;
++            }
++            int rest = screenGetWidth() - INTERFACE_BAR_WIDTH - width;
++            int w = side == 0 ? width : rest;
++            sideWindows[side] = win_add(side == 0 ? 0 : width + INTERFACE_BAR_WIDTH, screenGetHeight() - INTERFACE_BAR_HEIGHT, w, 100, colorTable[0], WINDOW_HIDDEN);
++            if (sideWindows[side] == -1) {
++                return;
++            }
++            buf_to_buf(data + (side == 0 ? 640 - w : 0), w, 100, 640, win_get_buf(sideWindows[side]), w);
++        }
++        win_show(sideWindows[side]);
++    }
++}
++
++static void sideHide()
++{
++    for (int side = 0; side < 2; side++) {
++        if (sideWindows[side] != -1) {
++            win_hide(sideWindows[side]);
++        }
++    }
++}
++
+ // 0x4531F0
+ int intface_init()
+ {
+@@ -890,6 +936,12 @@ void intface_exit()
+         }
+ 
+         if (interfaceWindow != -1) {
++            for (int side = 0; side < 2; side++) {
++                if (sideWindows[side] != -1) {
++                    win_delete(sideWindows[side]);
++                    sideWindows[side] = -1;
++                }
++            }
+             win_delete(interfaceWindow);
+             interfaceWindow = -1;
+         }
+@@ -977,6 +1029,7 @@ void intface_hide()
+     if (interfaceWindow != -1) {
+         if (!intfaceHidden) {
+             win_hide(interfaceWindow);
++            sideHide();
+             intfaceHidden = 1;
+         }
+     }
+@@ -991,6 +1044,7 @@ void intface_show()
+             intface_update_items(false);
+             intface_update_hit_points(false);
+             intface_update_ac(false);
++            sideShow();
+             win_show(interfaceWindow);
+             intfaceHidden = false;
+         }
+diff --git a/src/game/inventry.cc b/src/game/inventry.cc
+index b3c6be7..67afa7d 100644
+--- a/src/game/inventry.cc
++++ b/src/game/inventry.cc
+@@ -1,5 +1,8 @@
+ #include "game/inventry.h"
+ 
++#include "pad.h"
++#include "pad_host.h"
++
+ #include <assert.h>
+ #include <limits.h>
+ #include <stdio.h>
+@@ -470,7 +473,7 @@ void handle_inventory()
+                 }
+             } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
+                 if (keyCode >= 1000 && keyCode <= 1008) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_NORMAL == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_NORMAL);
+                     } else {
+                         inven_pickup(keyCode, stack_offset[curr_stack]);
+@@ -2351,7 +2354,7 @@ void use_inventory_on(Object* a1)
+                 }
+             } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
+                 if (keyCode >= 1000 && keyCode < 1000 + inven_cur_disp) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_USE_ITEM_ON == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_USE_ITEM_ON);
+                     } else {
+                         int inventoryItemIndex = stack_offset[curr_stack] + keyCode - 1000;
+@@ -3276,7 +3279,7 @@ void inven_action_cursor(int keyCode, int inventoryWindowType)
+     int itemType = item_get_type(item);
+ 
+     int mouseState;
+-    do {
++    if (!padActive()) do {
+         sharedFpsLimiter.mark();
+ 
+         get_input();
+@@ -3394,11 +3397,16 @@ void inven_action_cursor(int keyCode, int inventoryWindowType)
+         cursorData->frmData,
+         0,
+         BUTTON_FLAG_TRANSPARENT);
+-    win_draw_rect(i_wid, &rect);
++    if (!padActive()) {
++        win_draw_rect(i_wid, &rect);
++    }
+ 
+     int menuItemIndex = 0;
+     int previousMouseY = y;
+-    while ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_UP) == 0) {
++    if (padActive()) {
++        menuItemIndex = padActionMenuIndex(actionMenuItems, actionMenuItemsLength, OBJ_TYPE_INVENTORY);
++    }
++    while (!padActive() && (mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_UP) == 0) {
+         sharedFpsLimiter.mark();
+ 
+         get_input();
+@@ -3898,7 +3906,7 @@ int loot_container(Object* a1, Object* a2)
+                 }
+             } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
+                 if (keyCode >= 1000 && keyCode <= 1000 + inven_cur_disp) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_LOOT == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
+                     } else {
+                         int index = keyCode - 1000;
+@@ -3922,7 +3930,7 @@ int loot_container(Object* a1, Object* a2)
+                         keyCode = -1;
+                     }
+                 } else if (keyCode >= 2000 && keyCode <= 2000 + inven_cur_disp) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_LOOT == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
+                     } else {
+                         int index = keyCode - 2000;
+@@ -4084,6 +4092,8 @@ int inven_steal_container(Object* a1, Object* a2)
+ // 0x4676C0
+ int move_inventory(Object* a1, int a2, Object* a3, bool a4)
+ {
++    // A tap moves the thing across, no dragging needed.
++    bool quick = padPress() == kPressTap;
+     bool v38 = true;
+ 
+     Rect rect;
+@@ -4162,7 +4172,7 @@ int move_inventory(Object* a1, int a2, Object* a3, bool a4)
+     MessageListItem messageListItem;
+ 
+     if (a4) {
+-        if (mouseHitTestInWindow(i_wid, INVENTORY_LOOT_RIGHT_SCROLLER_X, INVENTORY_LOOT_RIGHT_SCROLLER_Y, INVENTORY_LOOT_RIGHT_SCROLLER_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_LOOT_RIGHT_SCROLLER_Y)) {
++        if (quick || mouseHitTestInWindow(i_wid, INVENTORY_LOOT_RIGHT_SCROLLER_X, INVENTORY_LOOT_RIGHT_SCROLLER_Y, INVENTORY_LOOT_RIGHT_SCROLLER_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_LOOT_RIGHT_SCROLLER_Y)) {
+             int quantityToMove;
+             if (quantity > 1) {
+                 quantityToMove = do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity);
+@@ -4191,7 +4201,7 @@ int move_inventory(Object* a1, int a2, Object* a3, bool a4)
+             }
+         }
+     } else {
+-        if (mouseHitTestInWindow(i_wid, INVENTORY_LOOT_LEFT_SCROLLER_X, INVENTORY_LOOT_LEFT_SCROLLER_Y, INVENTORY_LOOT_LEFT_SCROLLER_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_LOOT_LEFT_SCROLLER_Y)) {
++        if (quick || mouseHitTestInWindow(i_wid, INVENTORY_LOOT_LEFT_SCROLLER_X, INVENTORY_LOOT_LEFT_SCROLLER_Y, INVENTORY_LOOT_LEFT_SCROLLER_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_LOOT_LEFT_SCROLLER_Y)) {
+             int quantityToMove;
+             if (quantity > 1) {
+                 quantityToMove = do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity);
+@@ -4279,6 +4289,8 @@ static int barter_attempt_transaction(Object* a1, Object* a2, Object* a3, Object
+ // 0x467BD4
+ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Object* a5, Object* a6, bool a7)
+ {
++    // A tap moves the thing across, no dragging needed.
++    bool quick = padPress() == kPressTap;
+     Rect rect;
+     if (a7) {
+         rect.ulx = 23;
+@@ -4334,7 +4346,7 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
+     MessageListItem messageListItem;
+ 
+     if (a7) {
+-        if (mouseHitTestInWindow(i_wid, INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_X, INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_Y)) {
++        if (quick || mouseHitTestInWindow(i_wid, INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_X, INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_INNER_LEFT_SCROLLER_TRACKING_Y)) {
+             int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
+             if (quantityToMove != -1) {
+                 if (item_move_force(inven_dude, a6, a1, quantityToMove) == -1) {
+@@ -4347,7 +4359,7 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
+             }
+         }
+     } else {
+-        if (mouseHitTestInWindow(i_wid, INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_X, INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_Y)) {
++        if (quick || mouseHitTestInWindow(i_wid, INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_X, INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_INNER_RIGHT_SCROLLER_TRACKING_Y)) {
+             int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
+             if (quantityToMove != -1) {
+                 if (item_move_force(a5, a6, a1, quantityToMove) == -1) {
+@@ -4367,6 +4379,8 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
+ // 0x467E84
+ static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, Object* a4, Object* a5, bool a6)
+ {
++    // A tap moves the thing across, no dragging needed.
++    bool quick = padPress() == kPressTap;
+     Rect rect;
+     if (a6) {
+         rect.ulx = INVENTORY_TRADE_INNER_LEFT_SCROLLER_X_PAD;
+@@ -4427,7 +4441,7 @@ static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, O
+     MessageListItem messageListItem;
+ 
+     if (a6) {
+-        if (mouseHitTestInWindow(i_wid, INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_X, INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_Y)) {
++        if (quick || mouseHitTestInWindow(i_wid, INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_X, INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_LEFT_SCROLLER_TRACKING_Y)) {
+             int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
+             if (quantityToMove != -1) {
+                 if (item_move_force(a5, inven_dude, a1, quantityToMove) == -1) {
+@@ -4440,7 +4454,7 @@ static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, O
+             }
+         }
+     } else {
+-        if (mouseHitTestInWindow(i_wid, INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_X, INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_Y)) {
++        if (quick || mouseHitTestInWindow(i_wid, INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_X, INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_Y, INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_MAX_X, INVENTORY_SLOT_HEIGHT * inven_cur_disp + INVENTORY_TRADE_RIGHT_SCROLLER_TRACKING_Y)) {
+             int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
+             if (quantityToMove != -1) {
+                 if (item_move_force(a5, a4, a1, quantityToMove) == -1) {
+@@ -4728,7 +4742,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+                 }
+             } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
+                 if (keyCode >= 1000 && keyCode <= 1000 + inven_cur_disp) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         display_table_inventories(win, a3, NULL, -1);
+                     } else {
+@@ -4744,7 +4758,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+ 
+                     keyCode = -1;
+                 } else if (keyCode >= 2000 && keyCode <= 2000 + inven_cur_disp) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         display_table_inventories(win, NULL, a4, -1);
+                     } else {
+@@ -4760,7 +4774,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+ 
+                     keyCode = -1;
+                 } else if (keyCode >= 2300 && keyCode <= 2300 + inven_cur_disp) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         display_table_inventories(win, a3, NULL, -1);
+                     } else {
+@@ -4776,7 +4790,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+ 
+                     keyCode = -1;
+                 } else if (keyCode >= 2400 && keyCode <= 2400 + inven_cur_disp) {
+-                    if (immode == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : immode == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         display_table_inventories(win, NULL, a4, -1);
+                     } else {
+@@ -5398,4 +5412,9 @@ int inven_set_timer(Object* a1)
+     return seconds;
+ }
+ 
++bool padInventoryOpen()
++{
++    return inven_is_initialized;
++}
++
+ } // namespace fallout
+diff --git a/src/game/loadsave.cc b/src/game/loadsave.cc
+index 62b03b2..5a28fa0 100644
+--- a/src/game/loadsave.cc
++++ b/src/game/loadsave.cc
+@@ -1,5 +1,7 @@
+ #include "game/loadsave.h"
+ 
++#include "pad.h"
++
+ #include <assert.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -2057,6 +2059,13 @@ static int LoadTumbSlot(int a1)
+ // 0x470D50
+ static int GetComment(int a1)
+ {
++    // Nobody wants to type on glass to save: the place is the name.
++    if (padActive()) {
++        char* place = map_get_elev_idx(map_data.field_34, map_elevation);
++        snprintf(LSData[a1].description, LOAD_SAVE_DESCRIPTION_LENGTH, "%s", place != NULL ? place : "");
++        return 1;
++    }
++
+     // Maintain original position in original resolution, otherwise center it.
+     int commentWindowX = screenGetWidth() != 640
+         ? (screenGetWidth() - ginfo[LOAD_SAVE_FRM_BOX].width) / 2
+diff --git a/src/game/mainmenu.cc b/src/game/mainmenu.cc
+index 292bdf0..1e76a36 100644
+--- a/src/game/mainmenu.cc
++++ b/src/game/mainmenu.cc
+@@ -1,5 +1,7 @@
+ #include "game/mainmenu.h"
+ 
++#include "pad.h"
++
+ #include <ctype.h>
+ #include <limits.h>
+ #include <string.h>
+@@ -282,6 +284,7 @@ void main_menu_show(bool animate)
+     }
+ 
+     win_show(main_window);
++    padCover();
+ 
+     if (animate) {
+         loadColorTable("color.pal");
+diff --git a/src/game/object.cc b/src/game/object.cc
+index e5adb7a..7e312a2 100644
+--- a/src/game/object.cc
++++ b/src/game/object.cc
+@@ -3607,7 +3607,9 @@ static void obj_insert(ObjectListNode* objectListNode)
+                 }
+ 
+                 if ((obj->flags & OBJECT_FLAT) == (objectListNode->obj->flags & OBJECT_FLAT)) {
+-                    bool v11 = false;
++                    // Blood goes under whatever lies on the same hex, otherwise
++                    // the red pass key in The Glow can neither be seen nor taken.
++                    bool v11 = FID_TYPE(obj->fid) == OBJ_TYPE_ITEM && FID_TYPE(objectListNode->obj->fid) == OBJ_TYPE_MISC;
+                     CacheEntry* a2;
+                     Art* v12 = art_ptr_lock(obj->fid, &a2);
+                     if (v12 != NULL) {
+diff --git a/src/game/protinst.cc b/src/game/protinst.cc
+index 6737e4b..8b81a7f 100644
+--- a/src/game/protinst.cc
++++ b/src/game/protinst.cc
+@@ -1074,11 +1074,20 @@ int protinst_use_item_on(Object* a1, Object* a2, Object* item)
+ }
+ 
+ // 0x48B618
++// A script may destroy the thing that is being used itself; it must not go twice.
++Object* obj_item_in_use = NULL;
++
+ int obj_use_item_on(Object* a1, Object* a2, Object* a3)
+ {
++    Object* before = obj_item_in_use;
++    obj_item_in_use = a3;
+     int rc = protinst_use_item_on(a1, a2, a3);
++    bool gone = obj_item_in_use != a3;
++    obj_item_in_use = before;
+ 
+-    if (rc == 1) {
++    if (rc == 1 && gone) {
++        rc = 0;
++    } else if (rc == 1) {
+         obj_destroy(a3);
+         rc = 0;
+     }
+diff --git a/src/game/protinst.h b/src/game/protinst.h
+index e31c7d9..1ceed62 100644
+--- a/src/game/protinst.h
++++ b/src/game/protinst.h
+@@ -20,6 +20,7 @@ int obj_use_radio(Object* item_obj);
+ int protinst_use_item(Object* a1, Object* a2);
+ int obj_use_item(Object* a1, Object* a2);
+ int protinst_use_item_on(Object* a1, Object* a2, Object* item);
++extern Object* obj_item_in_use;
+ int obj_use_item_on(Object* a1, Object* a2, Object* a3);
+ int check_scenery_ap_cost(Object* obj, Object* a2);
+ int obj_use(Object* a1, Object* a2);
+diff --git a/src/game/scripts.cc b/src/game/scripts.cc
+index 74760fe..aaf5f8a 100644
+--- a/src/game/scripts.cc
++++ b/src/game/scripts.cc
+@@ -972,6 +972,11 @@ int scripts_check_state_in_combat()
+ // 0x492794
+ int scripts_request_combat(STRUCT_664980* a1)
+ {
++    // Somebody on another floor can't start a fight: it began without them, never ended and had the player aim at themselves.
++    if (a1 && a1->attacker != NULL && a1->defender != NULL && a1->attacker->elevation != a1->defender->elevation) {
++        return 0;
++    }
++
+     if (a1) {
+         memcpy(&scriptState.combatState1, a1, sizeof(scriptState.combatState1));
+     } else {
+@@ -2189,6 +2194,11 @@ int scr_remove_all()
+                 Script* script = &(scriptListExtent->scripts[index]);
+ 
+                 if ((script->scr_flags & SCRIPT_FLAG_0x10) != 0) {
++                    // CE: Every program is freed below. The scripts of party
++                    // members stay, so without this they run freed memory when
++                    // the world map calls for a map update. Entering the next
++                    // map loads their programs again.
++                    script->program = NULL;
+                     index++;
+                 } else {
+                     if (index == 0 && scriptListExtent->length == 1) {
+diff --git a/src/int/support/intextra.cc b/src/int/support/intextra.cc
+index 60bb6ba..a7774c2 100644
+--- a/src/int/support/intextra.cc
++++ b/src/int/support/intextra.cc
+@@ -1,5 +1,6 @@
+ #include "int/support/intextra.h"
+ 
++#include <map>
+ #include <limits.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -685,6 +686,8 @@ static void op_destroy_object(Program* program)
+         }
+     }
+ 
++    if (object == obj_item_in_use) obj_item_in_use = NULL;
++
+     bool isSelf = object == scr_find_obj_from_program(program);
+ 
+     if (PID_TYPE(object->pid) == OBJ_TYPE_CRITTER) {
+@@ -903,6 +906,8 @@ static void op_set_map_var(Program* program)
+     map_set_global_var(variable, value);
+ }
+ 
++static std::map<int, void*> global_var_objects;
++
+ // 0x44CB5C
+ static void op_global_var(Program* program)
+ {
+@@ -911,6 +916,12 @@ static void op_global_var(Program* program)
+     int value = -1;
+     if (num_game_global_vars != 0) {
+         value = game_get_global_var(data);
++
++        auto it = global_var_objects.find(data);
++        if (it != global_var_objects.end() && it->second != NULL && value == 1) {
++            programStackPushPointer(program, it->second);
++            return;
++        }
+     } else {
+         int_debug("\nScript Error: %s: op_global_var: no global vars found!", program->name);
+     }
+@@ -921,8 +932,17 @@ static void op_global_var(Program* program)
+ // 0x44CBD8
+ static void op_set_global_var(Program* program)
+ {
+-    int value = programStackPopInteger(program);
++    // Scripts may keep an object in a variable (fan patch: the dying mutant's
++    // disk). The save file only holds that there is one.
++    ProgramValue programValue = programStackPopValue(program);
+     int variable = programStackPopInteger(program);
++    int value = programValue.integerValue;
++    if (programValue.opcode == VALUE_TYPE_PTR) {
++        value = programValue.pointerValue != NULL ? 1 : 0;
++        global_var_objects[variable] = programValue.pointerValue;
++    } else {
++        global_var_objects.erase(variable);
++    }
+ 
+     if (num_game_global_vars != 0) {
+         game_set_global_var(variable, value);
+diff --git a/src/movie_lib.cc b/src/movie_lib.cc
+index fd2f158..26ed9a6 100644
+--- a/src/movie_lib.cc
++++ b/src/movie_lib.cc
+@@ -99,7 +99,7 @@ static void _nfPkDecomp(unsigned char* buf, unsigned char* a2, int a3, int a4, i
+ 
+ static constexpr uint16_t loadUInt16LE(const uint8_t* b);
+ static constexpr uint32_t loadUInt32LE(const uint8_t* b);
+-static uint8_t getOffset(uint16_t v);
++static int getOffset(uint16_t v);
+ 
+ // 0x51EBD8
+ static int dword_51EBD8 = 0;
+@@ -2802,7 +2802,7 @@ constexpr uint32_t loadUInt32LE(const uint8_t* b)
+     return (b[3] << 24) | (b[2] << 16) | (b[1] << 8) | b[0];
+ }
+ 
+-uint8_t getOffset(uint16_t v)
++static int getOffset(uint16_t v)
+ {
+     return static_cast<int8_t>(v & 0xFF) + dword_51F018[v >> 8];
+ }
+diff --git a/src/plib/db/db.cc b/src/plib/db/db.cc
+index 827cff9..24224c5 100644
+--- a/src/plib/db/db.cc
++++ b/src/plib/db/db.cc
+@@ -4,6 +4,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ 
+ #if defined(_WIN32)
+ #include <windows.h>
+@@ -2745,6 +2746,16 @@ static inline bool fileFindIsDirectory(DB_FIND_DATA* findData)
+ #elif defined(__WATCOMC__)
+     return (findData->entry->d_attr & _A_SUBDIR) != 0;
+ #else
++    // CE: Folders may be links.
++    if (findData->entry->d_type == DT_LNK) {
++        char drive[COMPAT_MAX_DRIVE];
++        char dir[COMPAT_MAX_DIR];
++        char entryPath[COMPAT_MAX_PATH];
++        struct stat st;
++        compat_splitpath(findData->path, drive, dir, NULL, NULL);
++        compat_makepath(entryPath, drive, dir, findData->entry->d_name, NULL);
++        return stat(entryPath, &st) == 0 && S_ISDIR(st.st_mode);
++    }
+     return findData->entry->d_type == DT_DIR;
+ #endif
+ }
+diff --git a/src/plib/gnw/gnw.cc b/src/plib/gnw/gnw.cc
+index ff7cdb9..02777d6 100644
+--- a/src/plib/gnw/gnw.cc
++++ b/src/plib/gnw/gnw.cc
+@@ -1330,4 +1330,14 @@ bool GNWSystemError(const char* text)
+     return true;
+ }
+ 
++int padWindowCount()
++{
++    return num_windows;
++}
++
++Window* padWindowAt(int index)
++{
++    return window[index];
++}
++
+ } // namespace fallout
+diff --git a/src/plib/gnw/input.cc b/src/plib/gnw/input.cc
+index 5ad4d95..43024d3 100644
+--- a/src/plib/gnw/input.cc
++++ b/src/plib/gnw/input.cc
+@@ -1,5 +1,7 @@
+ #include "plib/gnw/input.h"
+ 
++#include "pad.h"
++
+ #include <limits.h>
+ #include <stdio.h>
+ 
+@@ -1088,6 +1090,10 @@ void GNW95_process_message()
+     KeyboardData keyboardData;
+     SDL_Event e;
+     while (SDL_PollEvent(&e)) {
++        if (padEvent(e)) {
++            continue;
++        }
++
+         switch (e.type) {
+         case SDL_MOUSEMOTION:
+         case SDL_MOUSEBUTTONDOWN:
+diff --git a/src/plib/gnw/mouse.cc b/src/plib/gnw/mouse.cc
+index 3f3fdc5..c3dd7f1 100644
+--- a/src/plib/gnw/mouse.cc
++++ b/src/plib/gnw/mouse.cc
+@@ -1,5 +1,7 @@
+ #include "plib/gnw/mouse.h"
+ 
++#include "pad.h"
++
+ #include "plib/color/color.h"
+ #include "plib/gnw/dxinput.h"
+ #include "plib/gnw/gnw.h"
+@@ -348,7 +350,7 @@ void mouse_show()
+             for (i = 0; i < mouse_length; i++) {
+                 for (v4 = 0; v4 < mouse_width; v4++) {
+                     v6 = mouse_shape[i * mouse_full + v4];
+-                    if (v6 != mouse_trans) {
++                    if (v6 != mouse_trans && !padHidesCursor()) {
+                         v2[v3] = v6;
+                     }
+                     v3++;
+@@ -428,6 +430,15 @@ void mouse_info()
+         return;
+     }
+ 
++    int padX;
++    int padY;
++    int padButtons;
++    if (padMouse(&padX, &padY, &padButtons, &gMouseWheelX, &gMouseWheelY)) {
++        mouse_set_position(padX, padY);
++        mouse_simulate_input(0, 0, padButtons);
++        return;
++    }
++
+     Gesture gesture;
+     if (touch_get_gesture(&gesture)) {
+         static int prevx;
+@@ -751,6 +762,16 @@ bool mouse_query_exist()
+ // 0x4B53E4
+ void mouse_get_raw_state(int* x, int* y, int* buttons)
+ {
++    if (padActive()) {
++        int wheelX;
++        int wheelY;
++        padMouse(x, y, buttons, &wheelX, &wheelY);
++        raw_x = *x;
++        raw_y = *y;
++        raw_buttons = *buttons;
++        return;
++    }
++
+     MouseData mouseData;
+     if (!dxinput_get_mouse_state(&mouseData)) {
+         mouseData.x = 0;
+diff --git a/src/plib/gnw/svga.cc b/src/plib/gnw/svga.cc
+index 98f8b00..f37c1df 100644
+--- a/src/plib/gnw/svga.cc
++++ b/src/plib/gnw/svga.cc
+@@ -1,5 +1,6 @@
+ #include "plib/gnw/svga.h"
+ 
++#include "pad.h"
+ #include "plib/gnw/gnw.h"
+ #include "plib/gnw/grbuf.h"
+ #include "plib/gnw/mouse.h"
+@@ -94,9 +95,16 @@ bool svga_init(VideoOptions* video_options)
+         windowFlags |= SDL_WINDOW_FULLSCREEN;
+     }
+ 
++    int windowWidth = video_options->width * video_options->scale;
++    int windowHeight = video_options->height * video_options->scale;
++    if (padActive()) {
++        padPhoneSize(&windowWidth, &windowHeight);
++        windowFlags |= SDL_WINDOW_RESIZABLE;
++    }
++
+     gSdlWindow = SDL_CreateWindow(GNW95_title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+-        video_options->width * video_options->scale,
+-        video_options->height * video_options->scale,
++        windowWidth,
++        windowHeight,
+         windowFlags);
+     if (gSdlWindow == NULL) {
+         return false;
+@@ -179,7 +187,7 @@ static bool createRenderer(int width, int height)
+         return false;
+     }
+ 
+-    if (SDL_RenderSetLogicalSize(gSdlRenderer, width, height) != 0) {
++    if (!padActive() && SDL_RenderSetLogicalSize(gSdlRenderer, width, height) != 0) {
+         return false;
+     }
+ 
+@@ -229,7 +237,14 @@ void renderPresent()
+ {
+     SDL_UpdateTexture(gSdlTexture, NULL, gSdlTextureSurface->pixels, gSdlTextureSurface->pitch);
+     SDL_RenderClear(gSdlRenderer);
+-    SDL_RenderCopy(gSdlRenderer, gSdlTexture, NULL, NULL);
++    padBegin(gSdlRenderer, screenGetWidth(), screenGetHeight());
++    if (padActive()) {
++        SDL_Rect whole = { 0, 0, screenGetWidth(), screenGetHeight() };
++        SDL_RenderCopy(gSdlRenderer, gSdlTexture, NULL, &whole);
++    } else {
++        SDL_RenderCopy(gSdlRenderer, gSdlTexture, NULL, NULL);
++    }
++    padEnd(gSdlRenderer);
+     SDL_RenderPresent(gSdlRenderer);
+ }
+ 
+diff --git a/src/plib/gnw/winmain.cc b/src/plib/gnw/winmain.cc
+index d703f57..174def1 100644
+--- a/src/plib/gnw/winmain.cc
++++ b/src/plib/gnw/winmain.cc
+@@ -40,7 +40,7 @@ int main(int argc, char* argv[])
+     }
+ #endif
+ 
+-#if __APPLE__ && TARGET_OS_IOS
++#if __APPLE__ && TARGET_OS_IOS && !WASTELAND_DUO
+     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+     chdir(iOSGetDocumentsPath());
+@@ -72,7 +72,17 @@ int main(int argc, char* argv[])
+ 
+ } // namespace fallout
+ 
++#if WASTELAND_DUO
++// The list of games (launcher.cc) starts this one, in its own folder.
++namespace fallout {
++int duoMain(int argc, char* argv[])
++{
++    return main(argc, argv);
++}
++} // namespace fallout
++#else
+ int main(int argc, char* argv[])
+ {
+     return fallout::main(argc, argv);
+ }
++#endif

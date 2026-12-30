@@ -1,0 +1,6 @@
+engines/
+build*/
+installer/target/
+*.dat
+*.DAT
+*.ipa

@@ -1,0 +1,880 @@
+#include "pad.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <deque>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+#include <zlib.h>
+
+#include "pad_atlas.h"
+
+namespace fallout {
+
+namespace {
+
+    const Uint32 kHoldMs = 380;
+    const float kSlop = 7.0f; // game pixels a finger may wander and still tap
+    const int kStepX = 32; // one scroll step of the engine
+    const int kStepY = 24;
+
+    struct Step {
+        int x, y, buttons;
+        Uint32 ms;
+        bool last;
+    };
+
+    struct Knob {
+        int id;
+        PadIcon icon;
+        const char* label;
+        SDL_FRect rect; // output pixels
+        bool on;
+        bool big;
+    };
+
+    enum KnobId { kMenu = 1,
+        kSave,
+        kShow,
+        kSkills,
+        kAttack,
+        kEnd,
+        kAim,
+        kSwap,
+        kPeace,
+        kCancel };
+
+    enum Track { kIdle, kWaiting, kPressing, kScrolling, kKnob, kDone };
+
+    bool active = false;
+    int viewW = 640, viewH = 480;
+    int outW = 0, outH = 0;
+    SDL_FRect picture = { 0, 0, 640, 480 };
+    float unit = 1;
+
+    // The finger that plays; others only cancel it or push buttons.
+    SDL_FingerID finger = 0;
+    Track track = kIdle;
+    PadHit hit = kHitNothing;
+    float downX, downY, nowX, nowY;
+    int snapX, snapY;
+    bool snapped = false;
+    Uint32 downAt = 0;
+    float scrollX, scrollY;
+
+    std::deque<Step> steps;
+    Uint32 stepAt = 0;
+    bool running = false, finished = false;
+    int mouseX = 320, mouseY = 240, mouseButtons = 0;
+    PadPress press = kPressNone;
+    bool aimPending = false;
+
+    std::vector<Knob> knobs;
+    int pushedKnob = 0;
+    SDL_FingerID knobFinger = 0;
+
+    Uint32 tagsUntil = 0, tagsAt = 0;
+    std::vector<PadTag> tags;
+
+    std::vector<std::string> menuItems;
+    std::vector<SDL_FRect> menuRects;
+    bool menuOpen = false;
+    int menuChoice = -1, menuPushed = -1;
+    float menuX = 0, menuY = 0;
+
+    SDL_Texture* atlas = nullptr;
+    SDL_Renderer* atlasOwner = nullptr;
+
+    bool inside(const SDL_FRect& r, float x, float y, float extra = 0)
+    {
+        return x >= r.x - extra && y >= r.y - extra && x < r.x + r.w + extra && y < r.y + r.h + extra;
+    }
+
+    void toGame(float x, float y, float* gx, float* gy)
+    {
+        *gx = std::min(std::max((x - picture.x) * viewW / picture.w, 0.0f), viewW - 1.0f);
+        *gy = std::min(std::max((y - picture.y) * viewH / picture.h, 0.0f), viewH - 1.0f);
+    }
+
+    void queue(int x, int y, int buttons, Uint32 ms, bool last = false)
+    {
+        steps.push_back({ x, y, buttons, ms, last });
+    }
+
+    void click(int x, int y, PadPress kind)
+    {
+        press = kind;
+        // The engines look at the pointer before they look at the button, so
+        // it arrives first and rests for a moment.
+        queue(x, y, 0, 25);
+        queue(x, y, 1, 45);
+        queue(x, y, 0, 25, true);
+    }
+
+    void release()
+    {
+        if (track == kPressing) {
+            queue(-1, -1, 0, 20, true);
+        }
+        track = kIdle;
+    }
+
+    void pushKnob(int id)
+    {
+        PadScene scene = padHostScene();
+        switch (id) {
+        case kMenu:
+            padHostKey(SDL_SCANCODE_ESCAPE);
+            break;
+        case kSave:
+            padHostKey(SDL_SCANCODE_F6);
+            break;
+        case kShow:
+            tagsUntil = tagsUntil > SDL_GetTicks() ? 0 : SDL_GetTicks() + 6000;
+            tagsAt = 0;
+            break;
+        case kSkills:
+            padHostKey(SDL_SCANCODE_S);
+            break;
+        case kAttack:
+            padHostArmAttack(!padHostAttackArmed());
+            break;
+        case kEnd:
+            if (scene == kSceneTurn) padHostKey(SDL_SCANCODE_SPACE);
+            break;
+        case kAim:
+            padHostKey(SDL_SCANCODE_N);
+            break;
+        case kSwap:
+            padHostKey(SDL_SCANCODE_B);
+            break;
+        case kPeace:
+            if (scene == kSceneTurn) padHostKey(SDL_SCANCODE_RETURN);
+            break;
+        case kCancel:
+            padHostCancelPointer();
+            break;
+        }
+    }
+
+    void layout()
+    {
+        knobs.clear();
+        PadScene scene = padHostScene();
+        if (scene != kSceneMap && scene != kSceneTurn) {
+            return;
+        }
+
+        float size = 46 * unit, gap = 6 * unit;
+        float left = picture.x + 6 * unit;
+        float right = picture.x + picture.w - size - 6 * unit;
+        float bottom = picture.y + (viewH - 100) * unit - size - 8 * unit;
+
+        auto add = [&](int id, PadIcon icon, const char* label, float x, float y, bool on = false) {
+            knobs.push_back({ id, icon, label, { x, y, size, size }, on, false });
+        };
+        auto at = [&](int n) { return bottom - n * (size + gap); };
+
+        add(kMenu, kIconMenu, "MENU", left, picture.y + 6 * unit);
+
+        if (padHostSpecialPointer()) {
+            add(kCancel, kIconBack, "CANCEL", right, at(0));
+            return;
+        }
+
+        bool armed = padHostAttackArmed();
+        bool showing = tagsUntil > SDL_GetTicks();
+        if (scene == kSceneTurn) {
+            add(kEnd, kIconEnd, "END TURN", right, at(0));
+            add(kAim, kIconAim, "AIM", right, at(1));
+            add(kSwap, kIconSwap, "WEAPON", right, at(2));
+            add(kAttack, kIconAttack, "ATTACK", right, at(3), armed);
+            add(kPeace, kIconPeace, "END FIGHT", left, at(0));
+            add(kSkills, kIconSkills, "SKILLS", left, at(1));
+        } else {
+            add(kAttack, kIconAttack, "ATTACK", right, at(0), armed);
+            add(kSkills, kIconSkills, "SKILLS", right, at(1));
+            add(kShow, kIconShow, "SHOW", right, at(2), showing);
+            add(kSave, kIconSave, "SAVE", left, at(0));
+        }
+    }
+
+    void fingerDown(SDL_FingerID id, float x, float y)
+    {
+        if (menuOpen) {
+            menuPushed = -1;
+            for (size_t i = 0; i < menuRects.size(); i++) {
+                if (inside(menuRects[i], x, y)) menuPushed = static_cast<int>(i);
+            }
+            finger = id;
+            track = kKnob;
+            return;
+        }
+
+        layout();
+        for (const Knob& knob : knobs) {
+            if (inside(knob.rect, x, y, 3 * unit)) {
+                pushedKnob = knob.id;
+                knobFinger = id;
+                padPhoneBump(0);
+                return;
+            }
+        }
+
+        if (track != kIdle) {
+            // A second finger: this was never a tap. On the map it scrolls.
+            if (track == kWaiting) {
+                track = hit == kHitMap || hit == kHitWorld ? kScrolling : kDone;
+                scrollX = nowX;
+                scrollY = nowY;
+            }
+            return;
+        }
+
+        finger = id;
+        downAt = SDL_GetTicks();
+        toGame(x, y, &downX, &downY);
+        nowX = downX;
+        nowY = downY;
+        snapX = static_cast<int>(downX);
+        snapY = static_cast<int>(downY);
+        hit = padHostHit(snapX, snapY, &snapX, &snapY);
+        snapped = true;
+
+        if (hit == kHitButton || hit == kHitNothing) {
+            press = kPressNone;
+            queue(snapX, snapY, 0, 20);
+            queue(snapX, snapY, 1, 40);
+            track = kPressing;
+        } else {
+            track = kWaiting;
+        }
+    }
+
+    void fingerMove(SDL_FingerID id, float x, float y)
+    {
+        if (menuOpen) {
+            menuPushed = -1;
+            for (size_t i = 0; i < menuRects.size(); i++) {
+                if (inside(menuRects[i], x, y)) menuPushed = static_cast<int>(i);
+            }
+            return;
+        }
+        if (id != finger || track == kIdle) return;
+        toGame(x, y, &nowX, &nowY);
+        bool moved = fabsf(nowX - downX) > kSlop || fabsf(nowY - downY) > kSlop;
+
+        if (track == kWaiting && moved) {
+            if (hit == kHitItem) {
+                press = kPressDrag;
+                queue(snapX, snapY, 0, 20);
+                queue(snapX, snapY, 1, 60);
+                track = kPressing;
+                snapped = false;
+            } else if (hit == kHitMap || hit == kHitWorld) {
+                track = kScrolling;
+                scrollX = downX;
+                scrollY = downY;
+            } else {
+                track = kDone;
+            }
+        }
+
+        if (track == kPressing) {
+            if (snapped && !moved) return;
+            snapped = false;
+            if (steps.empty()) {
+                queue(static_cast<int>(nowX), static_cast<int>(nowY), 1, 0);
+            } else {
+                Step& step = steps.back();
+                if (step.buttons == 1 && step.ms == 0) {
+                    step.x = static_cast<int>(nowX);
+                    step.y = static_cast<int>(nowY);
+                } else {
+                    queue(static_cast<int>(nowX), static_cast<int>(nowY), 1, 0);
+                }
+            }
+        }
+    }
+
+    void fingerUp(SDL_FingerID id, float x, float y)
+    {
+        if (menuOpen) {
+            // Lifting the finger that opened the list must not choose.
+            if (track == kKnob && id == finger) {
+                fingerMove(id, x, y);
+                menuChoice = menuPushed;
+                menuOpen = false;
+            }
+            track = kIdle;
+            return;
+        }
+        if (pushedKnob != 0 && id == knobFinger) {
+            int pushed = pushedKnob;
+            pushedKnob = 0;
+            layout();
+            for (const Knob& knob : knobs) {
+                if (knob.id == pushed && inside(knob.rect, x, y, 12 * unit)) {
+                    pushKnob(pushed);
+                    break;
+                }
+            }
+            return;
+        }
+        if (id != finger) return;
+        if (track == kWaiting) {
+            if (hit == kHitMap) {
+                int ax, ay;
+                if (padHostAim(static_cast<int>(downX), static_cast<int>(downY), false, &ax, &ay)) {
+                    aimPending = true;
+                    click(ax, ay, kPressTap);
+                }
+            } else if (hit == kHitOutside) {
+                padHostKey(SDL_SCANCODE_ESCAPE);
+            } else {
+                click(snapX, snapY, kPressTap);
+            }
+            track = kIdle;
+            return;
+        }
+        release();
+    }
+
+    // Holding still, and scrolling, happen without new events.
+    void tick()
+    {
+        if (track == kWaiting && SDL_GetTicks() - downAt >= kHoldMs) {
+            if (hit == kHitMap) {
+                int ax, ay;
+                track = kDone;
+                if (padHostAim(static_cast<int>(downX), static_cast<int>(downY), true, &ax, &ay)) {
+                    padPhoneBump(1);
+                    aimPending = true;
+                    press = kPressHold;
+                    queue(ax, ay, 0, 25);
+                    queue(ax, ay, 1, 600);
+                    queue(ax, ay, 0, 25, true);
+                }
+            } else if (hit == kHitItem) {
+                padPhoneBump(1);
+                track = kDone;
+                click(snapX, snapY, kPressHold);
+            }
+        }
+        if (track == kScrolling) {
+            for (int guard = 0; guard < 12; guard++) {
+                int dx = nowX - scrollX >= kStepX ? -1 : nowX - scrollX <= -kStepX ? 1 : 0;
+                int dy = nowY - scrollY >= kStepY ? -1 : nowY - scrollY <= -kStepY ? 1 : 0;
+                if (dx == 0 && dy == 0) break;
+                padHostScroll(dx, dy);
+                scrollX -= dx * kStepX;
+                scrollY -= dy * kStepY;
+            }
+        }
+    }
+
+    // --- Drawing
+
+    void makeAtlas(SDL_Renderer* r)
+    {
+        if (atlas != nullptr && atlasOwner == r) return;
+        std::vector<unsigned char> alpha(kAtlasW * kAtlasH);
+        uLongf size = static_cast<uLongf>(alpha.size());
+        uncompress(alpha.data(), &size, kAtlasZ, sizeof(kAtlasZ));
+        std::vector<Uint32> pixels(alpha.size());
+        for (size_t i = 0; i < alpha.size(); i++) pixels[i] = 0xFFFFFFu | (static_cast<Uint32>(alpha[i]) << 24);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+        atlas = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, kAtlasW, kAtlasH);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+        SDL_UpdateTexture(atlas, nullptr, pixels.data(), kAtlasW * 4);
+        SDL_SetTextureBlendMode(atlas, SDL_BLENDMODE_BLEND);
+        atlasOwner = r;
+    }
+
+    void part(SDL_Renderer* r, SDL_Rect from, SDL_FRect to, SDL_Color c)
+    {
+        SDL_SetTextureColorMod(atlas, c.r, c.g, c.b);
+        SDL_SetTextureAlphaMod(atlas, c.a);
+        SDL_RenderCopyF(r, atlas, &from, &to);
+    }
+
+    void box(SDL_Renderer* r, PadIcon shape, const SDL_FRect& b, float radius, SDL_Color c)
+    {
+        const int s = kIconSize / 2;
+        int x = kIconPos[shape][0], y = kIconPos[shape][1];
+        radius = std::min(radius, std::min(b.w, b.h) / 2);
+        part(r, { x, y, s, s }, { b.x, b.y, radius, radius }, c);
+        part(r, { x + s, y, s, s }, { b.x + b.w - radius, b.y, radius, radius }, c);
+        part(r, { x, y + s, s, s }, { b.x, b.y + b.h - radius, radius, radius }, c);
+        part(r, { x + s, y + s, s, s }, { b.x + b.w - radius, b.y + b.h - radius, radius, radius }, c);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
+        if (shape == kIconDisc) {
+            SDL_FRect mid[3] = { { b.x + radius, b.y, b.w - 2 * radius, b.h }, { b.x, b.y + radius, radius, b.h - 2 * radius }, { b.x + b.w - radius, b.y + radius, radius, b.h - 2 * radius } };
+            SDL_RenderFillRectsF(r, mid, 3);
+        } else {
+            float t = std::max(1.0f, radius * 0.1f), in = radius * 0.02f;
+            SDL_FRect edge[4] = { { b.x + radius, b.y + in, b.w - 2 * radius, t }, { b.x + radius, b.y + b.h - t - in, b.w - 2 * radius, t }, { b.x + in, b.y + radius, t, b.h - 2 * radius }, { b.x + b.w - t - in, b.y + radius, t, b.h - 2 * radius } };
+            SDL_RenderFillRectsF(r, edge, 4);
+        }
+    }
+
+    float textWidth(const char* s, float h)
+    {
+        float w = 0;
+        for (; *s; s++) {
+            int c = static_cast<unsigned char>(*s);
+            if (c < 32 || c > 126) c = '?';
+            w += kGlyphs[c - 32].adv;
+        }
+        return w * h / kGlyphH;
+    }
+
+    void text(SDL_Renderer* r, const char* s, float x, float y, float h, SDL_Color c)
+    {
+        float k = h / kGlyphH;
+        for (; *s; s++) {
+            int ch = static_cast<unsigned char>(*s);
+            if (ch < 32 || ch > 126) ch = '?';
+            const auto& g = kGlyphs[ch - 32];
+            part(r, { g.x, g.y, g.w, kGlyphH }, { x - 2 * k, y, g.w * k, h }, c);
+            x += g.adv * k;
+        }
+    }
+
+    const SDL_Color kInk = { 255, 214, 120, 255 };
+    const SDL_Color kDark = { 18, 17, 12, 190 };
+    const SDL_Color kEdge = { 176, 132, 58, 220 };
+
+    void drawKnobs(SDL_Renderer* r)
+    {
+        layout();
+        std::string attackName;
+        for (const Knob& knob : knobs) {
+            bool down = pushedKnob == knob.id;
+            SDL_FRect b = knob.rect;
+            SDL_Color back = kDark, ink = kInk;
+            if (down || knob.on) {
+                back = { 214, 150, 48, 235 };
+                ink = { 24, 18, 6, 255 };
+            } else if (knob.id == kEnd) {
+                back = { 112, 28, 18, 215 };
+            }
+            box(r, kIconDisc, b, b.w * 0.24f, back);
+            box(r, kIconRing, b, b.w * 0.24f, kEdge);
+            float s = b.w * 0.5f;
+            part(r, { kIconPos[knob.icon][0], kIconPos[knob.icon][1], kIconSize, kIconSize }, { b.x + (b.w - s) / 2, b.y + b.h * 0.1f, s, s }, ink);
+            float h = b.h * 0.29f;
+            float w = textWidth(knob.label, h);
+            if (w > b.w * 0.88f) {
+                h *= b.w * 0.88f / w;
+                w = b.w * 0.88f;
+            }
+            text(r, knob.label, b.x + (b.w - w) / 2, b.y + b.h * 0.79f - h / 2, h, ink);
+        }
+
+        // What a tap on an enemy will do.
+        if (!knobs.empty() && padHostScene() == kSceneTurn) {
+            attackName = padHostAttackName();
+            if (!attackName.empty()) {
+                float h = 15 * unit;
+                float w = textWidth(attackName.c_str(), h) + 14 * unit;
+                SDL_FRect b = { picture.x + (picture.w - w) / 2, picture.y + 6 * unit, w, 19 * unit };
+                box(r, kIconDisc, b, 5 * unit, kDark);
+                text(r, attackName.c_str(), b.x + 7 * unit, b.y + 2 * unit, h, kInk);
+            }
+        }
+    }
+
+    void drawTags(SDL_Renderer* r)
+    {
+        PadScene scene = padHostScene();
+        bool all = tagsUntil > SDL_GetTicks();
+        if ((scene != kSceneMap && scene != kSceneTurn) || (!all && scene != kSceneTurn)) return;
+        if (SDL_GetTicks() - tagsAt > 150) {
+            tagsAt = SDL_GetTicks();
+            tags.clear();
+            padHostTags(&tags, all && scene == kSceneMap);
+        }
+        std::vector<SDL_FRect> used;
+        for (const PadTag& tag : tags) {
+            float h = 11 * unit;
+            float w = textWidth(tag.text.c_str(), h) + 7 * unit;
+            SDL_FRect b = { picture.x + tag.x * unit - w / 2, picture.y + tag.y * unit - 14 * unit, w, 13 * unit };
+            b.x = std::min(std::max(b.x, picture.x), picture.x + picture.w - w);
+            b.y = std::max(b.y, picture.y);
+            bool clash = true;
+            for (int tries = 0; tries < 8 && clash; tries++) {
+                clash = false;
+                for (const SDL_FRect& u : used) {
+                    if (b.x < u.x + u.w && u.x < b.x + b.w && b.y < u.y + u.h && u.y < b.y + b.h) {
+                        b.y = u.y - b.h - unit;
+                        clash = true;
+                        break;
+                    }
+                }
+            }
+            if (b.y < picture.y || b.y + b.h > picture.y + (viewH - 100) * unit) continue;
+            used.push_back(b);
+            SDL_Color ink = tag.color == 2 ? SDL_Color { 255, 128, 100, 255 } : tag.color == 1 ? SDL_Color { 150, 230, 140, 255 } : kInk;
+            box(r, kIconDisc, b, 3 * unit, { 12, 12, 9, 200 });
+            text(r, tag.text.c_str(), b.x + 3.5f * unit, b.y + unit, h, ink);
+        }
+    }
+
+    void drawMenu(SDL_Renderer* r)
+    {
+        menuRects.clear();
+        if (!menuOpen) return;
+        float h = 40 * unit, gap = 4 * unit, w = 128 * unit;
+        float total = menuItems.size() * (h + gap) - gap;
+        float x = menuX + 26 * unit;
+        if (x + w > picture.x + picture.w - 6 * unit) x = menuX - 26 * unit - w;
+        x = std::max(x, picture.x + 6 * unit);
+        float y = std::min(std::max(menuY - h / 2, picture.y + 6 * unit), picture.y + picture.h - total - 6 * unit);
+        SDL_FRect all = { x - 5 * unit, y - 5 * unit, w + 10 * unit, total + 10 * unit };
+        box(r, kIconDisc, all, 10 * unit, { 10, 10, 7, 215 });
+        for (size_t i = 0; i < menuItems.size(); i++) {
+            SDL_FRect b = { x, y + i * (h + gap), w, h };
+            menuRects.push_back(b);
+            bool down = menuPushed == static_cast<int>(i);
+            box(r, kIconDisc, b, 8 * unit, down ? SDL_Color { 214, 150, 48, 255 } : SDL_Color { 44, 40, 26, 255 });
+            box(r, kIconRing, b, 8 * unit, kEdge);
+            float th = 21 * unit;
+            text(r, menuItems[i].c_str(), b.x + (w - textWidth(menuItems[i].c_str(), th)) / 2, b.y + (h - th) / 2, th, down ? SDL_Color { 24, 18, 6, 255 } : kInk);
+        }
+    }
+
+    // --- Test script: fingers from a file (PAD_SCRIPT), for play-testing.
+
+    struct Script {
+        FILE* file = nullptr;
+        Uint32 until = 0;
+        bool lifting = false, dragging = false;
+        float x1, y1, x2, y2;
+        Uint32 start = 0, length = 0;
+        long line = 0;
+    } script;
+
+    void outAt(float gx, float gy, float* x, float* y)
+    {
+        *x = picture.x + (gx + 0.5f) * unit;
+        *y = picture.y + (gy + 0.5f) * unit;
+    }
+
+    void runScript(SDL_Renderer* r)
+    {
+        static bool opened = false;
+        if (!opened) {
+            opened = true;
+            const char* path = getenv("PAD_SCRIPT");
+            if (path != nullptr) script.file = fopen(path, "r");
+        }
+        if (script.file == nullptr) return;
+        Uint32 now = SDL_GetTicks();
+        if (script.dragging) {
+            float k = std::min(1.0f, (now - script.start) / static_cast<float>(script.length));
+            fingerMove(77, script.x1 + (script.x2 - script.x1) * k, script.y1 + (script.y2 - script.y1) * k);
+            if (k < 1) return;
+            script.dragging = false;
+            script.lifting = true;
+            script.until = now + 60;
+            return;
+        }
+        if (now < script.until) return;
+        if (script.lifting) {
+            script.lifting = false;
+            fingerUp(77, script.x2, script.y2);
+            script.until = now + 120;
+            return;
+        }
+        char line[256];
+        script.line = ftell(script.file);
+        if (fgets(line, sizeof(line), script.file) == nullptr) {
+            fclose(script.file);
+            script.file = nullptr;
+            return;
+        }
+        char word[32] = "", arg[200] = "";
+        float a = 0, b = 0, c = 0, d = 0, e = 300;
+        sscanf(line, "%31s %199[^\n]", word, arg);
+        int count = sscanf(arg, "%f %f %f %f %f", &a, &b, &c, &d, &e);
+        if (strcmp(word, "wait") == 0) {
+            script.until = now + static_cast<Uint32>(a);
+        } else if (strcmp(word, "map") == 0) {
+            // Taps films away until the map is there.
+            static int calm = 0;
+            calm = padHostScene() == kSceneMap ? calm + 1 : 0;
+            script.until = now + 300;
+            if (calm < 5) {
+                fseek(script.file, script.line, SEEK_SET);
+                if (calm == 0 && (now / 300) % 3 == 0) {
+                    outAt(340, 20, &script.x2, &script.y2);
+                    fingerDown(77, script.x2, script.y2);
+                    script.lifting = true;
+                    script.until = now + 90;
+                }
+            } else {
+                calm = 0;
+            }
+        } else if (strcmp(word, "tap") == 0 || strcmp(word, "hold") == 0) {
+            outAt(a, b, &script.x2, &script.y2);
+            fingerDown(77, script.x2, script.y2);
+            script.lifting = true;
+            script.until = now + (count > 2 ? static_cast<Uint32>(c) : word[0] == 't' ? 70 : 700);
+        } else if (strcmp(word, "drag") == 0) {
+            outAt(a, b, &script.x1, &script.y1);
+            outAt(c, d, &script.x2, &script.y2);
+            fingerDown(77, script.x1, script.y1);
+            script.dragging = true;
+            script.start = now;
+            script.length = static_cast<Uint32>(e);
+        } else if (strcmp(word, "knob") == 0 || strcmp(word, "pick") == 0) {
+            layout();
+            bool found = false;
+            auto push = [&](const SDL_FRect& rect) {
+                script.x2 = rect.x + rect.w / 2;
+                script.y2 = rect.y + rect.h / 2;
+                fingerDown(77, script.x2, script.y2);
+                script.lifting = true;
+                script.until = now + 90;
+                found = true;
+            };
+            if (word[0] == 'k') {
+                for (const Knob& knob : knobs) {
+                    if (!found && strcmp(knob.label, arg) == 0) push(knob.rect);
+                }
+            } else {
+                for (size_t i = 0; i < menuRects.size() && i < menuItems.size(); i++) {
+                    if (!found && menuItems[i] == arg) push(menuRects[i]);
+                }
+            }
+            if (!found) printf("pad: no %s \"%s\"\n", word, arg);
+        } else if (strcmp(word, "key") == 0) {
+            padHostKey(static_cast<int>(a));
+            script.until = now + 80;
+        } else if (strcmp(word, "scene") == 0) {
+            printf("pad: scene %d %s\n", padHostScene(), arg);
+        } else if (strcmp(word, "shot") == 0) {
+            SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, outW, outH, 32, SDL_PIXELFORMAT_ARGB8888);
+            SDL_RenderReadPixels(r, nullptr, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch);
+            const char* folder = getenv("PAD_SHOTS");
+            SDL_SaveBMP(s, ((folder != nullptr ? std::string(folder) + "/" : std::string()) + arg).c_str());
+            SDL_FreeSurface(s);
+        } else if (strcmp(word, "quit") == 0) {
+            fflush(stdout);
+            _Exit(0);
+        }
+        fflush(stdout);
+    }
+
+} // namespace
+
+bool padActive() { return active; }
+
+void padInit()
+{
+#if defined(__APPLE__) && TARGET_OS_IOS
+    active = true;
+#else
+    active = getenv("PAD") != nullptr;
+#endif
+    if (!active) return;
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    // Both games are drawn 480 lines high, their smallest, so that letters and
+    // buttons are as large as they can be; the width follows the screen.
+    int w = 0, h = 0, l = 0, t = 0, r = 0, b = 0;
+    if (padPhoneSize(&w, &h)) {
+        padPhoneInsets(&l, &t, &r, &b);
+        w -= l + r;
+        h -= t + b;
+        if (w > h && h > 0) {
+            viewW = std::max(640, static_cast<int>(480.0 * w / h + 0.5)) & ~1;
+            viewW = std::min(viewW, 1066);
+        }
+    }
+    viewH = 480;
+}
+
+void padViewSize(int* width, int* height)
+{
+    *width = viewW;
+    *height = viewH;
+}
+
+bool padEvent(const SDL_Event& event)
+{
+    if (!active) return false;
+    float x = event.tfinger.x * outW, y = event.tfinger.y * outH;
+    switch (event.type) {
+    case SDL_FINGERDOWN:
+        fingerDown(event.tfinger.fingerId, x, y);
+        return true;
+    case SDL_FINGERMOTION:
+        fingerMove(event.tfinger.fingerId, x, y);
+        return true;
+    case SDL_FINGERUP:
+        fingerUp(event.tfinger.fingerId, x, y);
+        return true;
+    case SDL_APP_WILLENTERBACKGROUND:
+        release();
+        pushedKnob = 0;
+        padHostPause(true);
+        return true;
+    case SDL_APP_DIDENTERFOREGROUND:
+        padHostPause(false);
+        return true;
+    }
+    return false;
+}
+
+bool padMouse(int* x, int* y, int* buttons, int* wheelX, int* wheelY)
+{
+    if (!active) return false;
+    tick();
+    Uint32 now = SDL_GetTicks();
+    if (finished) {
+        // The engine has seen the button come up.
+        finished = false;
+        if (aimPending) {
+            aimPending = false;
+            padHostAimDone();
+        }
+        if (steps.empty()) press = kPressNone;
+    }
+    if (running && !steps.empty() && now - stepAt >= steps.front().ms) {
+        finished = steps.front().last;
+        steps.pop_front();
+        running = false;
+    }
+    if (!running && !steps.empty() && !finished) {
+        Step& step = steps.front();
+        if (step.x >= 0) {
+            mouseX = step.x;
+            mouseY = step.y;
+        }
+        mouseButtons = step.buttons;
+        stepAt = now;
+        running = true;
+    }
+    *x = mouseX;
+    *y = mouseY;
+    *buttons = mouseButtons;
+    *wheelX = 0;
+    *wheelY = 0;
+    return true;
+}
+
+static Uint32 coverAt = 0;
+
+static void keepCover(SDL_Renderer* renderer)
+{
+    if (coverAt == 0 || SDL_GetTicks() < coverAt) return;
+    coverAt = 0;
+    FILE* there = fopen("cover.bmp", "rb");
+    if (there != nullptr) {
+        fclose(there);
+        return;
+    }
+    SDL_Rect from = { static_cast<int>(picture.x), static_cast<int>(picture.y), static_cast<int>(picture.w), static_cast<int>(picture.h) };
+    SDL_Surface* full = SDL_CreateRGBSurfaceWithFormat(0, from.w, from.h, 32, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Surface* small = SDL_CreateRGBSurfaceWithFormat(0, viewW, viewH, 24, SDL_PIXELFORMAT_RGB24);
+    if (full != nullptr && small != nullptr && SDL_RenderReadPixels(renderer, &from, SDL_PIXELFORMAT_ARGB8888, full->pixels, full->pitch) == 0) {
+        SDL_SetSurfaceBlendMode(full, SDL_BLENDMODE_NONE);
+        SDL_BlitScaled(full, nullptr, small, nullptr);
+        SDL_SaveBMP(small, "cover.bmp");
+    }
+    SDL_FreeSurface(full);
+    SDL_FreeSurface(small);
+}
+
+void padBegin(SDL_Renderer* renderer, int width, int height)
+{
+    if (!active) return;
+    viewW = width;
+    viewH = height;
+    SDL_RenderSetScale(renderer, 1, 1);
+    SDL_RenderSetViewport(renderer, nullptr);
+    SDL_GetRendererOutputSize(renderer, &outW, &outH);
+    int l = 0, t = 0, r = 0, b = 0;
+    int phoneW = 0, phoneH = 0;
+    padPhoneInsets(&l, &t, &r, &b);
+    if (padPhoneSize(&phoneW, &phoneH) && phoneW > 0) {
+        float k = static_cast<float>(outW) / phoneW;
+        l = static_cast<int>(l * k);
+        t = static_cast<int>(t * k);
+        r = static_cast<int>(r * k);
+        b = static_cast<int>(b * k);
+    }
+    float w = static_cast<float>(outW - l - r), h = static_cast<float>(outH - t - b);
+    unit = std::min(w / width, h / height);
+    picture.w = width * unit;
+    picture.h = height * unit;
+    picture.x = l + (w - picture.w) / 2;
+    picture.y = t + (h - picture.h) / 2;
+    SDL_Rect view = { static_cast<int>(picture.x + 0.5f), static_cast<int>(picture.y + 0.5f), static_cast<int>(picture.w + 0.5f), static_cast<int>(picture.h + 0.5f) };
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    SDL_RenderSetViewport(renderer, &view);
+    SDL_RenderSetScale(renderer, picture.w / width, picture.h / height);
+}
+
+void padEnd(SDL_Renderer* renderer)
+{
+    if (!active) return;
+    SDL_RenderSetScale(renderer, 1, 1);
+    SDL_RenderSetViewport(renderer, nullptr);
+    keepCover(renderer);
+    makeAtlas(renderer);
+    if (menuOpen) {
+        drawMenu(renderer);
+    } else {
+        drawTags(renderer);
+        drawKnobs(renderer);
+    }
+    runScript(renderer);
+}
+
+PadPress padPress() { return press; }
+
+int padMenu(const std::vector<std::string>& items)
+{
+    // The finger may still be down from the hold; it doesn't choose.
+    steps.clear();
+    running = finished = false;
+    mouseButtons = 0;
+    outAt(static_cast<float>(mouseX), static_cast<float>(mouseY), &menuX, &menuY);
+    menuItems = items;
+    menuRects.clear();
+    menuChoice = -1;
+    menuPushed = -1;
+    menuOpen = true;
+    if (track != kIdle) track = kDone;
+    while (menuOpen) padHostPump();
+    press = kPressNone;
+    if (aimPending) {
+        aimPending = false;
+        padHostAimDone();
+    }
+    return menuChoice;
+}
+
+void padCover()
+{
+    coverAt = SDL_GetTicks() + 1500;
+}
+
+bool padHidesCursor()
+{
+    return active && press != kPressDrag;
+}
+
+} // namespace fallout

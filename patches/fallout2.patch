@@ -1,0 +1,534 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4a41021..cd43574 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -330,6 +330,9 @@ set(FALLOUT_PLATFORM_SOURCES
+     "src/sfall_callbacks.cc"
+     "src/sfall_callbacks.h"
+     "src/touch.cc"
++    "${PHONE_DIR}/src/pad.cc"
++    "${PHONE_DIR}/src/pad_phone.cc"
++    "${PHONE_DIR}/src/pad_host2.cc"
+     "src/touch.h"
+     "src/scan_unimplemented.cc"
+ 	"third_party/lodepng/lodepng.cpp"
+@@ -344,6 +347,7 @@ target_sources(${EXECUTABLE_NAME} PUBLIC
+ target_sources(${EXECUTABLE_NAME} PUBLIC ${FALLOUT_PLATFORM_SOURCES})
+ 
+ target_include_directories(${EXECUTABLE_NAME} PUBLIC "third_party/lodepng")
++target_include_directories(${EXECUTABLE_NAME} PRIVATE "${PHONE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+ 
+ set(FALLOUT_HAVE_STB_VORBIS OFF)
+ if(FALLOUT_AUDIO_OGG)
+@@ -378,7 +382,9 @@ if(IOS)
+         "src/platform/ios/paths.mm"
+         "src/platform/ios/quick_toolbar.h"
+         "src/platform/ios/quick_toolbar.cc"
++        "${PHONE_DIR}/src/phone_ios.mm"
+     )
++    set_source_files_properties("${PHONE_DIR}/src/phone_ios.mm" PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+ endif()
+ 
+ if(WIN32)
+@@ -428,17 +434,19 @@ endif()
+ if(APPLE)
+     if(IOS)
+         set(RESOURCES
+-            "os/ios/AppIcon.xcassets"
+-            "os/ios/LaunchScreen.storyboard"
++            "${PHONE_DIR}/AppIcon.xcassets"
+         )
++        if(EXISTS "${PHONE_DIR}/ce.dat")
++            list(APPEND RESOURCES "${PHONE_DIR}/ce.dat")
++        endif()
+ 
+         target_sources(${EXECUTABLE_NAME} PUBLIC ${RESOURCES})
+         set_source_files_properties(${RESOURCES} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+ 
+         set_target_properties(${EXECUTABLE_NAME} PROPERTIES
+-            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/os/ios/Info.plist"
++            MACOSX_BUNDLE_INFO_PLIST "${PHONE_DIR}/Info.plist"
+             XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
+-            XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.alexbatalov.fallout2-ce"
++            XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "io.github.m8es.wastelandduo"
+             XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+         )
+ 
+@@ -537,6 +545,15 @@ target_link_libraries(${EXECUTABLE_NAME} ${SDL2_LIBRARIES})
+ target_link_libraries(${EXECUTABLE_NAME} ${SDL2_MAIN_LIBRARIES})
+ target_include_directories(${EXECUTABLE_NAME} PRIVATE ${SDL2_INCLUDE_DIRS})
+ 
++if(WASTELAND_DUO)
++    target_sources(${EXECUTABLE_NAME} PUBLIC "${PHONE_DIR}/src/launcher.cc")
++    target_compile_definitions(${EXECUTABLE_NAME} PUBLIC WASTELAND_DUO=1)
++    add_subdirectory("${FALLOUT1_DIR}" fallout1)
++    # Only the finished library crosses over.
++    set_target_properties(fallout-ce PROPERTIES INTERFACE_SOURCES "" INTERFACE_INCLUDE_DIRECTORIES "" INTERFACE_COMPILE_DEFINITIONS "")
++    target_link_libraries(${EXECUTABLE_NAME} fallout-ce)
++endif()
++
+ if((NOT ANDROID) AND (NOT IOS) AND (NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten"))
+     add_executable(ce-dat-tool
+         "tools/dat_tool.cc"
+diff --git a/src/game_mouse.cc b/src/game_mouse.cc
+index 7de959d..3a3c2a7 100644
+--- a/src/game_mouse.cc
++++ b/src/game_mouse.cc
+@@ -1,5 +1,8 @@
+ #include "game_mouse.h"
+ 
++#include "pad.h"
++#include "pad_host.h"
++
+ #include <assert.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -1381,16 +1384,28 @@ void _gmouse_handle_event(int mouseX, int mouseY, MouseButtonEvent mouseEvent)
+                 break;
+             }
+ 
+-            if (gameMouseRenderActionMenuItems(mouseX, mouseY, actionMenuItems, actionMenuItemsCount, _scr_size.right - _scr_size.left + 1, _scr_size.bottom - _scr_size.top - 99) == 0) {
++            GameMouseActionMenuItem padChoice = GAME_MOUSE_ACTION_MENU_ITEM_CANCEL;
++            if (padActive()) {
++                isoDisable();
++                padChoice = padActionMenu(actionMenuItems, actionMenuItemsCount, FrmId(targetObj).objectType());
++                isoEnable();
++                _mouse_set_position(mouseX, mouseY);
++            }
++
++            if (padActive() || gameMouseRenderActionMenuItems(mouseX, mouseY, actionMenuItems, actionMenuItemsCount, _scr_size.right - _scr_size.left + 1, _scr_size.bottom - _scr_size.top - 99) == 0) {
+                 Rect cursorRect;
+                 // NOTE: Uninline.
+-                if (gameMouse3dSetFlatFrmId(InterfaceFrameId::ActionMenu, &cursorRect) == 0 && _gmouse_3d_move_to(mouseX, mouseY, gElevation, &cursorRect) == 0) {
+-                    tileWindowRefreshRect(&cursorRect, gElevation);
+-                    isoDisable();
+-
++                if (padActive() || gameMouse3dSetFlatFrmId(InterfaceFrameId::ActionMenu, &cursorRect) == 0 && _gmouse_3d_move_to(mouseX, mouseY, gElevation, &cursorRect) == 0) {
+                     int newMouseY = mouseY;
+                     int actionIndex = 0;
+-                    while ((mouseGetEvent() & MouseButtonEvent::LeftButtonUp) == MouseButtonEvent::None) {
++                    if (padActive()) {
++                        actionMenuItems[0] = padChoice;
++                    } else {
++                        tileWindowRefreshRect(&cursorRect, gElevation);
++                    }
++                    isoDisable();
++
++                    while (!padActive() && (mouseGetEvent() & MouseButtonEvent::LeftButtonUp) == MouseButtonEvent::None) {
+                         inputGetInput();
+ 
+                         if (_game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
+@@ -2858,6 +2873,11 @@ int _gmouse_3d_move_to(int x, int y, MapElevation elevation, Rect* rect)
+ // 0x44E42C gmouse_check_scrolling
+ int gameMouseHandleScrolling(int x, int y, MouseCursorType cursor)
+ {
++    // A finger near the edge isn't a mouse pushed against it.
++    if (padActive()) {
++        return -1;
++    }
++
+     if (!_gmouse_scrolling_enabled) {
+         return -1;
+     }
+@@ -3000,4 +3020,9 @@ Object* gmouse_get_outlined_object()
+     return gGameMouseHighlightedObject;
+ }
+ 
++bool padMouseEnabled()
++{
++    return _gmouse_enabled;
++}
++
+ } // namespace fallout
+diff --git a/src/input.cc b/src/input.cc
+index 48b4deb..bbfda26 100644
+--- a/src/input.cc
++++ b/src/input.cc
+@@ -1,5 +1,7 @@
+ #include "input.h"
+ 
++#include "pad.h"
++
+ #include <SDL.h>
+ #include <lodepng.h>
+ 
+@@ -1019,6 +1021,10 @@ void _GNW95_process_message()
+     KeyboardData keyboardData;
+     SDL_Event e;
+     while (SDL_PollEvent(&e)) {
++        if (padEvent(e)) {
++            continue;
++        }
++
+         if (handleVideoEvent(e)) {
+             continue;
+         }
+diff --git a/src/inventory.cc b/src/inventory.cc
+index e047fec..6c85639 100644
+--- a/src/inventory.cc
++++ b/src/inventory.cc
+@@ -1,5 +1,8 @@
+ #include "inventory.h"
+ 
++#include "pad.h"
++#include "pad_host.h"
++
+ #include <assert.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -1781,7 +1784,7 @@ void inventoryOpen()
+                 }
+             } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
+                 if ((keyCode >= 1000 && keyCode < 1000 + inventoryLayout.visibleSlots) || keyCode == INVENTORY_HAND_RIGHT_KEY || keyCode == INVENTORY_HAND_LEFT_KEY || keyCode == INVENTORY_ARMOR_KEY) {
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_NORMAL == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_NORMAL);
+                     } else {
+                         _inven_pickup(keyCode, _stack_offset[_curr_stack]);
+@@ -3287,7 +3290,7 @@ void inventoryOpenUseItemOn(Object* targetObj)
+                 }
+             } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
+                 if (keyCode >= 1000 && keyCode < 1000 + gInventorySlotsCount) {
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_USE_ITEM_ON == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_USE_ITEM_ON);
+                     } else {
+                         int inventoryItemIndex = _pud->length - (_stack_offset[_curr_stack] + keyCode - 1000 + 1);
+@@ -4529,7 +4532,7 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
+     ItemType itemType = itemGetType(item);
+ 
+     MouseButtonEvent mouseEvent;
+-    do {
++    if (!padActive()) do {
+         inputGetInput();
+ 
+         if (inventoryWindowType == INVENTORY_WINDOW_TYPE_NORMAL) {
+@@ -4639,7 +4642,7 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
+     int inventoryWindowX = windowRect.left;
+     int inventoryWindowY = windowRect.top;
+ 
+-    if (gameMouseRenderActionMenuItems(x, y, actionMenuItems, actionMenuItemsLength,
++    if (!padActive() && gameMouseRenderActionMenuItems(x, y, actionMenuItems, actionMenuItemsLength,
+             windowWidth + inventoryWindowX,
+             windowHeight + inventoryWindowY)
+         == -1) {
+@@ -4669,11 +4672,16 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
+         -1, -1, -1, -1,
+         cursorData->frmData, cursorData->frmData,
+         nullptr, BUTTON_FLAG_TRANSPARENT);
+-    windowRefreshRect(gInventoryWindow, &rect);
++    if (!padActive()) {
++        windowRefreshRect(gInventoryWindow, &rect);
++    }
+ 
+     int menuItemIndex = 0;
+     int previousMouseY = y;
+-    while ((mouseGetEvent() & MouseButtonEvent::LeftButtonUp) == MouseButtonEvent::None) {
++    if (padActive()) {
++        menuItemIndex = padActionMenuIndex(actionMenuItems, actionMenuItemsLength, OBJ_TYPE_INVENTORY);
++    }
++    while (!padActive() && (mouseGetEvent() & MouseButtonEvent::LeftButtonUp) == MouseButtonEvent::None) {
+         inputGetInput();
+ 
+         if (inventoryWindowType == INVENTORY_WINDOW_TYPE_NORMAL) {
+@@ -5181,7 +5189,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+                 }
+             } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
+                 if (keyCode >= 1000 && keyCode < 1000 + gInventorySlotsCount) {
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_LOOT == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
+                     } else {
+                         int slotIndex = keyCode - 1000;
+@@ -5207,7 +5215,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+                         keyCode = -1;
+                     }
+                 } else if (keyCode >= 2000 && keyCode < 2000 + gInventorySlotsCount) {
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_LOOT == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
+                     } else {
+                         int slotIndex = keyCode - 2000;
+@@ -5232,7 +5240,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+                     }
+                 } else if ((keyCode == PARTY_WEAPON_SLOT_KEY || keyCode == PARTY_ARMOR_SLOT_KEY)
+                     && hasPartySlots()) {
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_LOOT == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
+                     } else {
+                         handlePartySlotPickup(keyCode == PARTY_WEAPON_SLOT_KEY ? InvenSlot::RightHand : InvenSlot::Armor);
+@@ -5864,6 +5872,11 @@ static void barterDisplayTables(int win, Object* leftTable, Object* rightTable,
+ 
+ static bool _ctrl_pressed()
+ {
++    // A tap moves a thing across, like a click with Ctrl.
++    if (padPress() == kPressTap) {
++        return true;
++    }
++
+     const Uint8* keyboardState = SDL_GetKeyboardState(nullptr);
+     return keyboardState[SDL_SCANCODE_LCTRL] || keyboardState[SDL_SCANCODE_RCTRL];
+ }
+@@ -6096,7 +6109,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+                 }
+             } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
+                 if (keyCode >= 1000 && keyCode <= 1000 + gInventorySlotsCount) {
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         barterDisplayTables(win, playerTable, nullptr, -1);
+                     } else {
+@@ -6115,7 +6128,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+                     keyCode = -1;
+                 } else if (keyCode >= 2000 && keyCode <= 2000 + gInventorySlotsCount) {
+                     // merchant inventory
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         barterDisplayTables(win, nullptr, bartererTable, -1);
+                     } else {
+@@ -6133,7 +6146,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+                     keyCode = -1;
+                 } else if (keyCode >= 2300 && keyCode <= 2300 + gInventorySlotsCount) {
+                     // player table (offer)
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         barterDisplayTables(win, playerTable, nullptr, -1);
+                     } else {
+@@ -6151,7 +6164,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+                     keyCode = -1;
+                 } else if (keyCode >= 2400 && keyCode <= 2400 + gInventorySlotsCount) {
+                     // merchant table (offer)
+-                    if (gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
++                    if (padActive() ? padWantsItemMenu(INVENTORY_WINDOW_TYPE_TRADE == INVENTORY_WINDOW_TYPE_NORMAL) : gInventoryCursor == INVENTORY_WINDOW_CURSOR_ARROW) {
+                         inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
+                         barterDisplayTables(win, nullptr, bartererTable, -1);
+                     } else {
+diff --git a/src/loadsave.cc b/src/loadsave.cc
+index 802d0d0..8ce23e8 100644
+--- a/src/loadsave.cc
++++ b/src/loadsave.cc
+@@ -1,5 +1,7 @@
+ #include "loadsave.h"
+ 
++#include "pad.h"
++
+ #include <assert.h>
+ #include <stdio.h>
+ #include <string>
+@@ -2613,6 +2615,13 @@ static int _LoadTumbSlot(int slot)
+ 
+ static int _GetComment(int slot)
+ {
++    // Nobody wants to type on glass to save: the place is the name.
++    if (padActive()) {
++        char* place = mapGetName(gMapHeader.index, gElevation);
++        snprintf(_LSData[slot].description, LOAD_SAVE_DESCRIPTION_LENGTH, "%s", place != nullptr ? place : "");
++        return 1;
++    }
++
+     // Maintain original position in original resolution, otherwise center it.
+     int commentWindowX = screenGetWidth() != 640
+         ? (screenGetWidth() - _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth()) / 2
+diff --git a/src/mainmenu.cc b/src/mainmenu.cc
+index 650e65e..2ea00cc 100644
+--- a/src/mainmenu.cc
++++ b/src/mainmenu.cc
+@@ -1,5 +1,7 @@
+ #include "mainmenu.h"
+ 
++#include "pad.h"
++
+ #include <algorithm>
+ #include <assert.h>
+ #include <ctype.h>
+@@ -664,6 +666,7 @@ void mainMenuWindowUnhide(bool animate)
+ 
+     windowShow(gMainMenuWindow);
+     touch_set_touchscreen_mode(true);
++    padCover();
+ 
+     if (animate) {
+         colorPaletteLoad("color.pal");
+diff --git a/src/mouse.cc b/src/mouse.cc
+index c98584a..5b9dbfb 100644
+--- a/src/mouse.cc
++++ b/src/mouse.cc
+@@ -1,5 +1,7 @@
+ #include "mouse.h"
+ 
++#include "pad.h"
++
+ #include <algorithm>
+ 
+ #if __APPLE__
+@@ -306,7 +308,7 @@ SDL_Point mouseSampleCursorDrawPosition()
+ 
+ SDL_Rect mouseGetCursorDrawBounds(SDL_Point position)
+ {
+-    if (!gMouseInitialized || gCursorIsHidden || _mouse_shape == nullptr) {
++    if (!gMouseInitialized || gCursorIsHidden || _mouse_shape == nullptr || padHidesCursor()) {
+         return {};
+     }
+ 
+@@ -436,6 +438,21 @@ void _mouse_info()
+         return;
+     }
+ 
++    int padX;
++    int padY;
++    int padButtons;
++    if (padMouse(&padX, &padY, &padButtons, &gMouseWheelX, &gMouseWheelY)) {
++        pointerUsesTouch = false;
++        _mouse_set_position(padX, padY);
++        const auto buttons = (padButtons & 1) != 0 ? MouseButtonEvent::LeftButtonDown : MouseButtonEvent::None;
++        if (mouseDeviceUsesRelativeMode()) {
++            _mouse_simulate_input(0, 0, buttons);
++        } else {
++            _mouse_simulate_input(padX, padY, buttons);
++        }
++        return;
++    }
++
+     Gesture gesture;
+     pointerUsesTouch = touch_get_gesture(&gesture);
+     if (pointerUsesTouch) {
+@@ -776,6 +793,18 @@ bool cursorIsHidden()
+ // 0x4CAB5C
+ void _mouse_get_raw_state(int* out_x, int* out_y, MouseButtonEvent* out_buttons)
+ {
++    if (padActive()) {
++        int buttons;
++        int wheelX;
++        int wheelY;
++        padMouse(out_x, out_y, &buttons, &wheelX, &wheelY);
++        _raw_x = *out_x;
++        _raw_y = *out_y;
++        _raw_buttons = (buttons & 1) != 0 ? MouseButtonEvent::LeftButtonDown : MouseButtonEvent::None;
++        *out_buttons = _raw_buttons;
++        return;
++    }
++
+     MouseData mouseData;
+     if (!mouseDeviceGetData(&mouseData)) {
+         mouseData.x = 0;
+diff --git a/src/svga.cc b/src/svga.cc
+index b41c167..22544af 100644
+--- a/src/svga.cc
++++ b/src/svga.cc
+@@ -20,6 +20,7 @@
+ #include "memory.h"
+ #include "mouse.h"
+ #include "movie.h"
++#include "pad.h"
+ #include "scan_unimplemented.h"
+ #include "settings.h"
+ #include "text_font.h"
+@@ -284,6 +285,11 @@ int _GNW95_init_mode_ex(int width, int height, int bpp)
+     width = settings.screen.resolution_x;
+     height = settings.screen.resolution_y;
+     int scale = settings.screen.scale;
++    padInit();
++    if (padActive()) {
++        padViewSize(&width, &height);
++        scale = 1;
++    }
+ 
+     // Only allow scaling if resulting game resolution is >= 640x480
+     if ((width / scale) < 640 || (height / scale) < 480) {
+@@ -347,7 +353,15 @@ int _GNW95_init_window(int width, int height, WindowMode mode, int scale)
+             SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+         }
+ 
+-        gSdlWindow = SDL_CreateWindow(gProgramWindowTitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width * scale, height * scale, windowFlags);
++        int windowWidth = width * scale;
++        int windowHeight = height * scale;
++        if (padActive()) {
++            padPhoneSize(&windowWidth, &windowHeight);
++#if !defined(__APPLE__)
++            windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
++#endif
++        }
++        gSdlWindow = SDL_CreateWindow(gProgramWindowTitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, windowWidth, windowHeight, windowFlags);
+ 
+         if (gSdlWindow == nullptr) {
+             return -1;
+@@ -545,7 +559,7 @@ static bool createRenderer(int width, int height)
+         return false;
+     }
+ 
+-    if (SDL_RenderSetLogicalSize(gSdlRenderer, width, height) != 0) {
++    if (!padActive() && SDL_RenderSetLogicalSize(gSdlRenderer, width, height) != 0) {
+         return false;
+     }
+ 
+@@ -700,9 +714,16 @@ void renderFrame(SDL_Point cursorPosition)
+     if (shouldClearOutput()) {
+         SDL_RenderClear(gSdlRenderer);
+     }
+-    SDL_RenderCopy(gSdlRenderer, gSdlTexture, nullptr, nullptr);
++    padBegin(gSdlRenderer, screenGetWidth(), screenGetHeight());
++    if (padActive()) {
++        SDL_Rect whole = { 0, 0, screenGetWidth(), screenGetHeight() };
++        SDL_RenderCopy(gSdlRenderer, gSdlTexture, nullptr, &whole);
++    } else {
++        SDL_RenderCopy(gSdlRenderer, gSdlTexture, nullptr, nullptr);
++    }
+     // render movie SDL texture if present
+     movieRenderDirectOverlay();
++    padEnd(gSdlRenderer);
+     SDL_RenderPresent(gSdlRenderer);
+     ++framesPresented;
+ }
+diff --git a/src/win32.cc b/src/win32.cc
+index 36f0454..c6427cd 100644
+--- a/src/win32.cc
++++ b/src/win32.cc
+@@ -69,7 +69,7 @@ int main(int argc, char* argv[])
+ #endif
+ #endif
+ 
+-#if __APPLE__ && TARGET_OS_IOS
++#if __APPLE__ && TARGET_OS_IOS && !WASTELAND_DUO
+     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+     chdir(iOSGetDocumentsPath());
+@@ -128,7 +128,17 @@ int main(int argc, char* argv[])
+ 
+ } // namespace fallout
+ 
++#if WASTELAND_DUO
++// The list of games (launcher.cc) starts this one, in its own folder.
++namespace fallout {
++int duoMain(int argc, char* argv[])
++{
++    return main(argc, argv);
++}
++} // namespace fallout
++#else
+ int main(int argc, char* argv[])
+ {
+     return fallout::main(argc, argv);
+ }
++#endif
+diff --git a/src/window_manager.cc b/src/window_manager.cc
+index 689661a..282d9b9 100644
+--- a/src/window_manager.cc
++++ b/src/window_manager.cc
+@@ -2621,4 +2621,14 @@ int _win_button_press_and_release(int btn)
+     return 0;
+ }
+ 
++int padWindowCount()
++{
++    return gWindowsLength;
++}
++
++Window* padWindowAt(int index)
++{
++    return gWindows[index];
++}
++
+ } // namespace fallout
