@@ -12,50 +12,54 @@ jobs:
   app:
     runs-on: xcode-27
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        for: [phone, simulator]
+    env:
+      SDK: iphoneos
     steps:
-      - uses: actions/checkout@v5
-      - name: Engines
+      - &checkout
+        uses: actions/checkout@v5
+      - &engines
+        name: Engines
         run: ./fetch.sh
-      - name: ce.dat
+      - &data
+        name: ce.dat
         run: |
           brew list ninja >/dev/null 2>&1 || brew install ninja
           cmake -G Ninja -S engines/fallout2 -B build-tools -DPHONE_DIR=$PWD/app -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_SOURCE_DIR_SDL2=$PWD/engines/sdl2 -DCMAKE_OSX_ARCHITECTURES=arm64
           ninja -C build-tools ce-dat-tool
           $(find build-tools -name ce-dat-tool -type f | head -1) create engines/fallout2/files/ce.dat app/ce.dat
-      - name: Build
-        env:
-          SDK: ${{ matrix.for == 'phone' && 'iphoneos' || 'iphonesimulator' }}
+      - &build
+        name: Build
         run: |
           cmake -G Xcode -S engines/fallout2 -B build -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$SDK -DCMAKE_OSX_ARCHITECTURES=arm64 -DWASTELAND_DUO=ON -DPHONE_DIR=$PWD/app -DFALLOUT1_DIR=$PWD/engines/fallout1 -DFETCHCONTENT_SOURCE_DIR_SDL2=$PWD/engines/sdl2 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
           set -o pipefail
           cmake --build build --config Release --target fallout2-ce -- -quiet 2>&1 | grep -E "error|FAILED|BUILD" -A6 | tail -80 || true
           test -x "$(find build -name 'fallout2-ce.app' -type d | head -1)/fallout2-ce"
       - name: Pack
-        if: matrix.for == 'phone'
         run: |
           app=$(find build -name '*.app' -type d | grep iphoneos | head -1)
           ls -la "$app"; plutil -p "$app/Info.plist"
           mkdir -p out/Payload && cp -R "$app" "out/Payload/Wasteland Duo.app"
           (cd out && zip -qr "Wasteland Duo.ipa" Payload && rm -r Payload)
       - uses: actions/upload-artifact@v4
-        if: matrix.for == 'phone'
         with:
           name: iphone-app
           path: out/*.ipa
+
+  # Only for a look at it: the installer doesn't wait for this.
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      SDK: iphonesimulator
+    steps:
+      - *checkout
+      - *engines
+      - *data
+      - *build
       - name: Start it
-        if: matrix.for == 'simulator'
-        timeout-minutes: 16
+        timeout-minutes: 25
         continue-on-error: true
         run: ./app/tools/try-simulator.sh build
-      - uses: actions/upload-artifact@v4
-        if: always() && matrix.for == 'simulator'
-        with:
-          name: simulator
-          path: shots/
 
   installer:
     needs: app
