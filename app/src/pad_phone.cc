@@ -20,4 +20,6 @@ bool padPhoneSize(int* w, int* h)
 
 void padPhoneBump(int) { }
 
+void padPhoneStay(bool) { }
+
 #endif

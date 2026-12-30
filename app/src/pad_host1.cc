@@ -28,6 +28,8 @@
 #include "pad_host.h"
 
 namespace fallout {
+bool padSaveToSlot(int slot);
+bool padMainMenuUp();
 int padWindowCount();
 Window* padWindowAt(int index);
 bool padInventoryOpen();
@@ -208,6 +210,10 @@ std::string padHostAttackName()
     snprintf(cost, sizeof(cost), "%s: costs %d AP, you have %d", aiming ? ", aimed" : "", item_mp_cost(obj_dude, hitMode, aiming), obj_dude->data.critter.combat.ap);
     return name + cost;
 }
+
+bool padHostSave(int slot) { return padSaveToSlot(slot); }
+
+bool padHostMainMenu() { return padMainMenuUp(); }
 
 void padHostPump()
 {

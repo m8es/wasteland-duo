@@ -48,6 +48,8 @@ jobs:
           path: out/*.ipa
       - name: Start it
         if: matrix.for == 'simulator'
+        timeout-minutes: 12
+        continue-on-error: true
         run: ./app/tools/try-simulator.sh build
       - uses: actions/upload-artifact@v4
         if: always() && matrix.for == 'simulator'

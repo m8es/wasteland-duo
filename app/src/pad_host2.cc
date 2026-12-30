@@ -27,6 +27,8 @@
 #include "pad_host.h"
 
 namespace fallout {
+bool padSaveToSlot(int slot);
+bool padMainMenuUp();
 int padWindowCount();
 Window* padWindowAt(int index);
 bool padMouseEnabled();
@@ -202,6 +204,10 @@ std::string padHostAttackName()
     snprintf(cost, sizeof(cost), "%s: costs %d AP, you have %d", aiming ? ", aimed" : "", itemGetActionPointCost(gDude, hitMode, aiming), gDude->data.critter.combat.ap);
     return name + cost;
 }
+
+bool padHostSave(int slot) { return padSaveToSlot(slot); }
+
+bool padHostMainMenu() { return padMainMenuUp(); }
 
 void padHostPump()
 {

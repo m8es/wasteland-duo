@@ -15,6 +15,7 @@
 void padPhoneInsets(int* left, int* top, int* right, int* bottom);
 bool padPhoneSize(int* width, int* height); // as it is held
 void padPhoneBump(int strength);
+void padPhoneStay(bool on); // asks for a moment to finish when the app is left
 
 namespace fallout {
 
@@ -58,7 +59,13 @@ PadPress padPress();
 int padMenu(const std::vector<std::string>& items); // big list, returns the choice, -1 for none
 bool padHidesCursor();
 void padCover(); // the main menu is up: its picture is kept for the list of games
-
+unsigned int padTicks(); // the clock: stands still while paused
+unsigned int padGameTicks(); // the same with padSpeed in it, for Fallout 1
+int padSpeed(); // in percent: faster while a finger rests on somebody else's turn
+void padArrived(); // a map was loaded, but not by loading a save
+void padSpot(); // the engine's loop is at a point where saving is fine
+void padFight(); // a fight is about to begin
+void padHurt(int damage, bool hero); // a blow landed
 
 // Answered by the game's own part.
 PadScene padHostScene();
@@ -77,5 +84,7 @@ void padHostPump(); // one turn of the game's own waiting loop
 void padHostKey(int scancode);
 void padHostPause(bool paused);
 std::string padHostAttackName();
+bool padHostSave(int slot); // counted from 0
+bool padHostMainMenu();
 
 } // namespace fallout

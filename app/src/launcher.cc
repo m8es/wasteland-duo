@@ -21,6 +21,7 @@
 
 #include "pad.h"
 #include "pad_atlas.h"
+#include "saves.h"
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -47,7 +48,8 @@ struct Game {
     int engine = 0, order = 100;
     SDL_Texture* cover = nullptr;
     int coverW = 0, coverH = 0;
-    SDL_FRect card = {};
+    SDL_FRect card = {}, go = {};
+    std::vector<DuoSave> saves;
 };
 
 std::vector<Game> games;
@@ -107,6 +109,7 @@ void findGames(const std::string& home)
         // While the installer is still copying, the game isn't there yet.
         if (!master || access((folder + "/duo.part").c_str(), F_OK) == 0) continue;
         if (game.engine != 1 && game.engine != 2) game.engine = second ? 2 : 1;
+        game.saves = duoSaves(folder);
         games.push_back(game);
     }
     std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) { return a.order != b.order ? a.order < b.order : a.title < b.title; });
@@ -163,7 +166,7 @@ void load(SDL_Renderer* r)
     }
 }
 
-void draw(SDL_Renderer* r, int pushed)
+void draw(SDL_Renderer* r, int pushed, bool onGo)
 {
     int w = 0, h = 0, il = 0, it = 0, ir = 0, ib = 0, pw = 0, ph = 0;
     SDL_GetRendererOutputSize(r, &w, &h);
@@ -203,9 +206,27 @@ void draw(SDL_Renderer* r, int pushed)
         Game& game = games[i];
         SDL_FRect b = { left + (i % columns) * (cw + gap), cardsTop + scrollBy + (i / columns) * (ch + gap), cw, ch };
         game.card = b;
-        bool down = pushed == static_cast<int>(i);
+        bool down = pushed == static_cast<int>(i) && !onGo;
         fill(r, { b.x - unit * 0.4f, b.y - unit * 0.4f, b.w + unit * 0.8f, b.h + unit * 0.8f }, down ? SDL_Color { 255, 190, 80, 255 } : SDL_Color { 104, 80, 38, 255 });
         fill(r, b, { 30, 28, 22, 255 });
+        // Back to the newest save, whoever made it.
+        game.go = {};
+        float button = game.saves.empty() ? 0 : (games.size() > 4 ? 9 : 13) * unit;
+        if (button > 0) {
+            game.go = { b.x + 2 * unit, b.y + b.h - button, b.w - 4 * unit, button - 2 * unit };
+            bool lit = pushed == static_cast<int>(i) && onGo;
+            fill(r, game.go, lit ? SDL_Color { 255, 224, 150, 255 } : SDL_Color { 224, 160, 56, 255 });
+            const SDL_Color ink = { 24, 18, 6, 255 };
+            float big = game.go.h * 0.72f, wide = text(r, "CONTINUE", 0, 0, big, ink, false);
+            std::string more = game.saves[0].place + ", " + duoAgo(game.saves[0].when);
+            float small = big * 0.62f, rest = text(r, more, 0, 0, small, ink, false);
+            float space = game.go.w - wide - 6 * unit;
+            if (space < rest * 0.6f) more.clear();
+            small *= std::min(1.0f, space / std::max(rest, 1.0f));
+            text(r, "CONTINUE", more.empty() ? game.go.x + (game.go.w - wide) / 2 : game.go.x + 2 * unit, game.go.y + (game.go.h - big) / 2, big, ink);
+            text(r, more, game.go.x + game.go.w - std::min(rest, space) - 2 * unit, game.go.y + (game.go.h - small) / 2, small, ink);
+            b.h -= button;
+        }
         float words = game.words.empty() || games.size() > 4 ? 9 * unit : 14 * unit;
         SDL_FRect picture = { b.x, b.y, b.w, b.h - words };
         if (game.cover != nullptr) {
@@ -256,6 +277,7 @@ int choose()
 
     const char* wanted = getenv("DUO_GAME"); // for tests
     int chosen = -1, pushed = -1;
+    bool onGo = false;
     float downY = 0, lastY = 0;
     bool moved = false;
     Uint32 start = SDL_GetTicks();
@@ -274,7 +296,11 @@ int choose()
                 downY = lastY = y;
                 for (size_t i = 0; i < games.size(); i++) {
                     const SDL_FRect& b = games[i].card;
-                    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) pushed = static_cast<int>(i);
+                    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
+                        pushed = static_cast<int>(i);
+                        const SDL_FRect& g = games[i].go;
+                        onGo = g.h > 0 && y >= g.y - g.h * 0.2f;
+                    }
                 }
                 break;
             case SDL_FINGERMOTION:
@@ -289,21 +315,23 @@ int choose()
                 if (pushed >= 0) {
                     padPhoneBump(1);
                     chosen = pushed;
+                    if (onGo) duoContinueSlot = games[pushed].saves[0].slot;
                 }
                 break;
             }
         }
-        draw(renderer, pushed);
+        draw(renderer, pushed, onGo);
         if (wanted != nullptr && SDL_GetTicks() - start > 600) {
             if (const char* shot = getenv("DUO_SHOT")) {
                 SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, outW, outH, 32, SDL_PIXELFORMAT_ARGB8888);
-                draw(renderer, pushed);
+                draw(renderer, pushed, onGo);
                 SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch);
                 SDL_SaveBMP(s, shot);
                 SDL_FreeSurface(s);
             }
             if (*wanted == '-') exit(0);
             chosen = atoi(wanted);
+            if (getenv("DUO_CONTINUE") != nullptr && !games[chosen].saves.empty()) duoContinueSlot = games[chosen].saves[0].slot;
         }
         SDL_Delay(8);
     }

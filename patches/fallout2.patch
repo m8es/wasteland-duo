@@ -70,6 +70,43 @@ index 4a41021..cd43574 100644
  if((NOT ANDROID) AND (NOT IOS) AND (NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten"))
      add_executable(ce-dat-tool
          "tools/dat_tool.cc"
+diff --git a/src/combat.cc b/src/combat.cc
+index 105ada4..9e09574 100644
+--- a/src/combat.cc
++++ b/src/combat.cc
+@@ -1,5 +1,6 @@
+ #include "combat.h"
+ 
++#include "pad.h"
+ #include <limits.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -3282,6 +3283,7 @@ static int _combat_input()
+         }
+ 
+         int keyCode = inputGetInput();
++        padSpot();
+ 
+         // SFALL: CombatLoopHook.
+         sfall_gl_scr_process_main();
+@@ -3600,6 +3602,9 @@ void _combat(CombatStartData* csd)
+         || (csd->defender == nullptr || csd->defender->elevation == gElevation)) {
+         bool wasInCombat = isInCombat();
+ 
++        if (!wasInCombat) {
++            padFight();
++        }
+         _combat_begin(nullptr);
+ 
+         int curIndex;
+@@ -5115,6 +5120,7 @@ static void _damage_object(Object* target, int damage, bool animated, int hitUni
+         return;
+     }
+ 
++    padHurt(damage, target == gDude);
+     critterAdjustHitPoints(target, -damage);
+ 
+     if (target == gDude) {
 diff --git a/src/game_mouse.cc b/src/game_mouse.cc
 index 7de959d..3a3c2a7 100644
 --- a/src/game_mouse.cc
@@ -140,6 +177,35 @@ index 7de959d..3a3c2a7 100644
 +}
 +
  } // namespace fallout
+diff --git a/src/game_speed.cc b/src/game_speed.cc
+index 0841844..e239729 100644
+--- a/src/game_speed.cc
++++ b/src/game_speed.cc
+@@ -1,5 +1,6 @@
+ #include "game_speed.h"
+ 
++#include "pad.h"
+ #include <SDL.h>
+ 
+ #include <algorithm>
+@@ -92,7 +93,7 @@ static int effectivePercent()
+ 
+ unsigned int gameSpeedGetTicks()
+ {
+-    unsigned int now = SDL_GetTicks();
++    unsigned int now = padTicks();
+     if (!initialized) {
+         initialized = true;
+         ticks = lastRealTicks = now;
+@@ -107,7 +108,7 @@ unsigned int gameSpeedGetTicks()
+     lastRealTicks = now;
+ 
+     updateControls();
+-    appliedPercent = effectivePercent();
++    appliedPercent = effectivePercent() * padSpeed() / 100;
+     return ticks;
+ }
+ 
 diff --git a/src/input.cc b/src/input.cc
 index 48b4deb..bbfda26 100644
 --- a/src/input.cc
@@ -307,18 +373,60 @@ index e047fec..6c85639 100644
                          barterDisplayTables(win, nullptr, bartererTable, -1);
                      } else {
 diff --git a/src/loadsave.cc b/src/loadsave.cc
-index 802d0d0..8ce23e8 100644
+index 802d0d0..1cd5156 100644
 --- a/src/loadsave.cc
 +++ b/src/loadsave.cc
-@@ -1,5 +1,7 @@
+@@ -1,5 +1,8 @@
  #include "loadsave.h"
  
 +#include "pad.h"
++#include "saves.h"
 +
  #include <assert.h>
  #include <stdio.h>
  #include <string>
-@@ -2613,6 +2615,13 @@ static int _LoadTumbSlot(int slot)
+@@ -1599,6 +1602,12 @@ int lsgLoadGame(LoadSaveMode mode)
+         }
+     }
+ 
++    // Autosaves are only for coming back, not for the player's own saving.
++    if (_slot_cursor >= kAutoSlotFirst && _slot_cursor < kAutoSlotEnd) {
++        _slot_cursor = 0;
++        _currentSlotPage = 0;
++    }
++
+     return rc;
+ }
+ 
+@@ -1607,6 +1616,27 @@ void lsgDevSetLoadGameSlot(int slot)
+     gDevLoadGameSlot = slot;
+ }
+ 
++// Saves without a word, into any slot.
++bool padSaveToSlot(int slot)
++{
++    ScopedGameMode gm(GameMode::kSaveGame);
++    _patches = settings.system.master_patches_path.c_str();
++    int cursorBefore = _slot_cursor;
++    auto mouseBefore = gameMouseGetCursor();
++    _slot_cursor = slot;
++    _LSData[slot] = {};
++    _GetComment(slot);
++    _snapshotBuf = nullptr;
++    bool good = _QuickSnapShot() == 1 && lsgPerformSaveGame() != -1;
++    if (_snapshotBuf != nullptr) {
++        internal_free(_snapshot);
++        _snapshotBuf = nullptr;
++    }
++    _slot_cursor = cursorBefore;
++    gameMouseSetCursor(mouseBefore);
++    return good;
++}
++
+ int lsgGetTotalSlotCount()
+ {
+     return saveLoadTotalSlots;
+@@ -2613,6 +2643,13 @@ static int _LoadTumbSlot(int slot)
  
  static int _GetComment(int slot)
  {
@@ -333,10 +441,51 @@ index 802d0d0..8ce23e8 100644
      int commentWindowX = screenGetWidth() != 640
          ? (screenGetWidth() - _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth()) / 2
 diff --git a/src/main.cc b/src/main.cc
-index 1a82f92..2d544a1 100644
+index 1a82f92..e0ca94d 100644
 --- a/src/main.cc
 +++ b/src/main.cc
-@@ -148,6 +148,8 @@ int falloutMain(int argc, char** argv)
+@@ -46,6 +46,9 @@
+ #include "word_wrap.h"
+ #include "worldmap.h"
+ 
++#include "pad.h"
++#include "saves.h"
++
+ namespace fallout {
+ 
+ static bool falloutInit(int argc, char** argv);
+@@ -97,7 +100,7 @@ int falloutMain(int argc, char** argv)
+ 
+     // SFALL: Allow to skip intro movies
+     int skipOpeningMovies = settings.ui.skip_opening_movies;
+-    if (skipOpeningMovies < 1) {
++    if (skipOpeningMovies < 1 && duoContinueSlot < 0) {
+         gameMoviePlay(MOVIE_IPLOGO, GameMovieFlags::FadeIn);
+         gameMoviePlay(MOVIE_INTRO, GameMovieFlags::None);
+         gameMoviePlay(MOVIE_CREDITS, GameMovieFlags::None);
+@@ -117,6 +120,10 @@ int falloutMain(int argc, char** argv)
+             mainMenuWindowUnhide(true);
+ 
+             mouseShowCursor();
++            if (duoContinueSlot >= 0) {
++                commandLineDevLoadGameSlot = duoContinueSlot;
++                duoContinueSlot = -1;
++            }
+             int devLoadGameSlot = commandLineDevLoadGameSlot;
+             MainMenuOption mainMenuRc;
+             if (devLoadGameSlot != -1) {
+@@ -124,6 +131,10 @@ int falloutMain(int argc, char** argv)
+                 mainMenuRc = MainMenuOption::LoadGame;
+             } else {
+                 mainMenuRc = mainMenuWindowHandleEvents();
++                if (duoContinueSlot >= 0) {
++                    devLoadGameSlot = duoContinueSlot;
++                    duoContinueSlot = -1;
++                }
+             }
+             mouseHideCursor();
+ 
+@@ -148,6 +159,8 @@ int falloutMain(int argc, char** argv)
                      char* mapName = nullptr;
                      configGetString(&gContentConfig, CONTENT_CONFIG_START_SECTION, "map", &mapName, nullptr);
  
@@ -345,8 +494,16 @@ index 1a82f92..2d544a1 100644
                      char* mapNameCopy = compat_strdup(mapName != nullptr ? mapName : _mainMap);
                      _main_load_new(mapNameCopy);
                      free(mapNameCopy);
+@@ -422,6 +435,7 @@ static void mainLoop()
+ 
+     while (_game_user_wants_to_quit == GAME_QUIT_REQUEST_NONE) {
+         int keyCode = inputGetInput();
++        padSpot();
+ 
+         // SFALL: MainLoopHook.
+         sfall_gl_scr_process_main();
 diff --git a/src/mainmenu.cc b/src/mainmenu.cc
-index 650e65e..2ea00cc 100644
+index 650e65e..7facf04 100644
 --- a/src/mainmenu.cc
 +++ b/src/mainmenu.cc
 @@ -1,5 +1,7 @@
@@ -365,6 +522,38 @@ index 650e65e..2ea00cc 100644
  
      if (animate) {
          colorPaletteLoad("color.pal");
+@@ -989,4 +992,9 @@ static void mainMenuAnimateOverlayDim(int startIntensity, int endIntensity)
+     }
+ }
+ 
++bool padMainMenuUp()
++{
++    return gMainMenuWindow != -1 && !gMainMenuWindowHidden && mainMenuSubscreenBackdrop == -1;
++}
++
+ } // namespace fallout
+diff --git a/src/map.cc b/src/map.cc
+index 0ecdcac..3ecc29e 100644
+--- a/src/map.cc
++++ b/src/map.cc
+@@ -1,5 +1,6 @@
+ #include "map.h"
+ 
++#include "pad.h"
+ #include <assert.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -863,6 +864,10 @@ int mapLoadByName(char* fileName)
+ 
+     mapLoadTimerFinish(fileName, rc);
+ 
++    if (rc == 0 && !_isLoadingGame()) {
++        padArrived();
++    }
++
+     return rc;
+ }
+ 
 diff --git a/src/mouse.cc b/src/mouse.cc
 index c98584a..5b9dbfb 100644
 --- a/src/mouse.cc

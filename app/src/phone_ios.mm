@@ -39,6 +39,22 @@ bool padPhoneSize(int* width, int* height)
     return lastSize.width > 0;
 }
 
+void padPhoneStay(bool on)
+{
+    static UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    UIApplication* app = UIApplication.sharedApplication;
+    if (task != UIBackgroundTaskInvalid) {
+        [app endBackgroundTask:task];
+        task = UIBackgroundTaskInvalid;
+    }
+    if (on) {
+        task = [app beginBackgroundTaskWithExpirationHandler:^{
+            [app endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        }];
+    }
+}
+
 void padPhoneBump(int strength)
 {
     static UIImpactFeedbackGenerator* light = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];

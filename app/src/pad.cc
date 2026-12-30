@@ -15,6 +15,7 @@
 #include <zlib.h>
 
 #include "pad_atlas.h"
+#include "saves.h"
 
 namespace fallout {
 
@@ -49,7 +50,9 @@ namespace {
         kAim,
         kSwap,
         kPeace,
-        kCancel };
+        kCancel,
+        kContinue,
+        kEarlier };
 
     enum Track { kIdle, kWaiting, kPressing, kScrolling, kKnob, kDone };
 
@@ -93,6 +96,19 @@ namespace {
     SDL_Texture* atlas = nullptr;
     SDL_Renderer* atlasOwner = nullptr;
 
+    // Pausing: folded shut, or another app is in front.
+    bool away = false, folded = false, wasOpen = false, leaveWanted = false, shut = false;
+    Uint32 leaveAt = 0, pausedMs = 0;
+
+    // Autosaves.
+    bool arrived = false, atSpot = false;
+    Uint32 arrivedAt = 0, fightSavedAt = 0, savedNoteUntil = 0;
+    std::vector<DuoSave> menuSaves;
+    Uint32 menuSavesAt = 0;
+
+    // The clock.
+    bool rushing = false;
+
     bool inside(const SDL_FRect& r, float x, float y, float extra = 0)
     {
         return x >= r.x - extra && y >= r.y - extra && x < r.x + r.w + extra && y < r.y + r.h + extra;
@@ -126,6 +142,8 @@ namespace {
         }
         track = kIdle;
     }
+
+    bool menuOfSaves = false, inFight = false;
 
     void pushKnob(int id)
     {
@@ -162,6 +180,21 @@ namespace {
         case kCancel:
             padHostCancelPointer();
             break;
+        case kContinue:
+            if (!menuSaves.empty()) {
+                duoContinueSlot = menuSaves[0].slot;
+                padHostKey(SDL_SCANCODE_L);
+            }
+            break;
+        case kEarlier:
+            menuItems.clear();
+            for (size_t i = 0; i < menuSaves.size() && i < 8; i++) menuItems.push_back(menuSaves[i].place + ", " + duoAgo(menuSaves[i].when));
+            menuRects.clear();
+            menuChoice = menuPushed = -1;
+            menuX = picture.x + picture.w;
+            menuY = picture.y + picture.h / 2;
+            menuOpen = menuOfSaves = true;
+            break;
         }
     }
 
@@ -169,6 +202,17 @@ namespace {
     {
         knobs.clear();
         PadScene scene = padHostScene();
+        if (padHostMainMenu()) {
+            if (menuSavesAt == 0 || SDL_GetTicks() - menuSavesAt > 5000) {
+                menuSavesAt = std::max(1u, SDL_GetTicks());
+                menuSaves = duoSaves(".");
+            }
+            if (menuSaves.empty() || duoContinueSlot >= 0) return;
+            float w = 190 * unit, h = 50 * unit, x = picture.x + picture.w - w - 14 * unit, y = picture.y + picture.h - h - 14 * unit;
+            knobs.push_back({ kContinue, kIconNone, "CONTINUE", { x, y, w, h }, true, true });
+            if (menuSaves.size() > 1) knobs.push_back({ kEarlier, kIconNone, "EARLIER SAVES", { x, y - 34 * unit, w, 28 * unit }, false, true });
+            return;
+        }
         if (scene != kSceneMap && scene != kSceneTurn) {
             return;
         }
@@ -241,6 +285,11 @@ namespace {
 
         finger = id;
         downAt = SDL_GetTicks();
+        if (inFight && padHostScene() == kSceneWait) {
+            // Somebody else's turn: a resting finger makes it faster.
+            track = kDone;
+            return;
+        }
         toGame(x, y, &downX, &downY);
         nowX = downX;
         nowY = downY;
@@ -350,8 +399,60 @@ namespace {
     }
 
     // Holding still, and scrolling, happen without new events.
+    // The app is left or the phone is folded: save, then stand still.
+    void leave(bool gone)
+    {
+        release();
+        pushedKnob = 0;
+        knobFinger = 0;
+        rushing = false;
+        away = gone;
+        folded = !gone;
+        leaveWanted = true;
+        leaveAt = SDL_GetTicks();
+        padPhoneStay(true);
+    }
+
+    void save(int kind)
+    {
+        // Of a pair, the older one goes.
+        int slot = kind;
+        if (kind != kAutoLeave) {
+            time_t age[2] = { 0, 0 };
+            for (const DuoSave& s : duoSaves(".")) {
+                if (s.slot == kind || s.slot == kind + 1) age[s.slot - kind] = s.when;
+            }
+            slot = age[1] < age[0] ? kind + 1 : kind;
+        }
+        atSpot = true;
+        Uint32 start = SDL_GetTicks();
+        bool good = padHostSave(slot);
+        atSpot = false;
+        if (getenv("PAD_LOG") != nullptr) printf("pad: autosave %d %s in %u ms\n", slot + 1, good ? "good" : "FAILED", SDL_GetTicks() - start);
+        if (good && kind != kAutoLeave) savedNoteUntil = SDL_GetTicks() + 1800;
+    }
+
     void tick()
     {
+        if (menuOfSaves && !menuOpen) {
+            menuOfSaves = false;
+            if (menuChoice >= 0) {
+                duoContinueSlot = menuSaves[menuChoice].slot;
+                padHostKey(SDL_SCANCODE_L);
+            }
+        }
+        // The Duo's outer display is much smaller than the inner one.
+        int pw = 0, ph = 0;
+        if (padPhoneSize(&pw, &ph)) {
+            bool small = std::min(pw, ph) < 540;
+            if (!small) wasOpen = true;
+            if (small && wasOpen && !shut) {
+                shut = true;
+                leave(false);
+            }
+            if (!small) shut = folded = false;
+        }
+        rushing = track == kDone && padHostScene() == kSceneWait && inFight && SDL_GetTicks() - downAt > 250;
         if (track == kWaiting && SDL_GetTicks() - downAt >= kHoldMs) {
             if (hit == kHitMap) {
                 int ax, ay;
@@ -469,8 +570,18 @@ namespace {
             } else if (knob.id == kEnd) {
                 back = { 112, 28, 18, 215 };
             }
-            box(r, kIconDisc, b, b.w * 0.24f, back);
-            box(r, kIconRing, b, b.w * 0.24f, kEdge);
+            float round = std::min(b.w, b.h) * 0.24f;
+            box(r, kIconDisc, b, round, back);
+            box(r, kIconRing, b, round, kEdge);
+            if (knob.big) {
+                bool main = knob.id == kContinue;
+                std::string more = main ? menuSaves[0].place + ", " + duoAgo(menuSaves[0].when) : "";
+                float h = (main ? 24 : 17) * unit;
+                text(r, knob.label, b.x + (b.w - textWidth(knob.label, h)) / 2, main ? b.y + 4 * unit : b.y + (b.h - h) / 2, h, ink);
+                float small = std::min(15 * unit, 15 * unit * (b.w - 10 * unit) / std::max(1.0f, textWidth(more.c_str(), 15 * unit)));
+                text(r, more.c_str(), b.x + (b.w - textWidth(more.c_str(), small)) / 2, b.y + 29 * unit, small, ink);
+                continue;
+            }
             float s = b.w * 0.5f;
             part(r, { kIconPos[knob.icon][0], kIconPos[knob.icon][1], kIconSize, kIconSize }, { b.x + (b.w - s) / 2, b.y + b.h * 0.1f, s, s }, ink);
             float h = b.h * 0.29f;
@@ -535,7 +646,8 @@ namespace {
     {
         menuRects.clear();
         if (!menuOpen) return;
-        float h = 40 * unit, gap = 4 * unit, w = 128 * unit;
+        float gap = 4 * unit, h = std::min(40 * unit, (picture.h - 30 * unit) / std::max<size_t>(menuItems.size(), 1) - gap), w = 128 * unit;
+        for (const std::string& item : menuItems) w = std::max(w, textWidth(item.c_str(), 21 * unit) + 20 * unit);
         float total = menuItems.size() * (h + gap) - gap;
         float x = menuX + 26 * unit;
         if (x + w > picture.x + picture.w - 6 * unit) x = menuX - 26 * unit - w;
@@ -631,6 +743,13 @@ namespace {
             fingerDown(77, script.x2, script.y2);
             script.lifting = true;
             script.until = now + (count > 2 ? static_cast<Uint32>(c) : word[0] == 't' ? 70 : 700);
+        } else if (strcmp(word, "press") == 0) {
+            outAt(a, b, &script.x2, &script.y2);
+            fingerDown(77, script.x2, script.y2);
+            script.until = now + 60;
+        } else if (strcmp(word, "lift") == 0) {
+            fingerUp(77, script.x2, script.y2);
+            script.until = now + 120;
         } else if (strcmp(word, "drag") == 0) {
             outAt(a, b, &script.x1, &script.y1);
             outAt(c, d, &script.x2, &script.y2);
@@ -662,6 +781,15 @@ namespace {
         } else if (strcmp(word, "key") == 0) {
             padHostKey(static_cast<int>(a));
             script.until = now + 80;
+        } else if (strcmp(word, "size") == 0) {
+            // The phone is folded or unfolded: size 466x678
+            setenv("PAD_SIZE", arg, 1);
+        } else if (strcmp(word, "app") == 0) {
+            // The app is left (app 0) and comes back (app 1).
+            SDL_Event event;
+            SDL_zero(event);
+            event.type = a > 0 ? SDL_APP_DIDENTERFOREGROUND : SDL_APP_WILLENTERBACKGROUND;
+            SDL_PushEvent(&event);
         } else if (strcmp(word, "scene") == 0) {
             printf("pad: scene %d %s\n", padHostScene(), arg);
         } else if (strcmp(word, "shot") == 0) {
@@ -727,12 +855,10 @@ bool padEvent(const SDL_Event& event)
         fingerUp(event.tfinger.fingerId, x, y);
         return true;
     case SDL_APP_WILLENTERBACKGROUND:
-        release();
-        pushedKnob = 0;
-        padHostPause(true);
+        leave(true);
         return true;
     case SDL_APP_DIDENTERFOREGROUND:
-        padHostPause(false);
+        away = false;
         return true;
     }
     return false;
@@ -833,6 +959,8 @@ void padBegin(SDL_Renderer* renderer, int width, int height)
     SDL_RenderSetScale(renderer, picture.w / width, picture.h / height);
 }
 
+static void standStill(SDL_Renderer* renderer);
+
 void padEnd(SDL_Renderer* renderer)
 {
     if (!active) return;
@@ -846,10 +974,126 @@ void padEnd(SDL_Renderer* renderer)
         drawTags(renderer);
         drawKnobs(renderer);
     }
+    if (savedNoteUntil > SDL_GetTicks()) {
+        text(renderer, "SAVED", picture.x + picture.w - textWidth("SAVED", 13 * unit) - 8 * unit, picture.y + 6 * unit, 13 * unit, { 255, 214, 120, 200 });
+    }
+    if (inFight && padHostScene() == kSceneWait) {
+        const char* words = rushing ? ">>  FAST" : "HOLD TO SPEED UP";
+        float h = 15 * unit, w = textWidth(words, h);
+        SDL_FRect b = { picture.x + (picture.w - w) / 2 - 7 * unit, picture.y + 6 * unit, w + 14 * unit, 19 * unit };
+        box(renderer, kIconDisc, b, 5 * unit, kDark);
+        text(renderer, words, b.x + 7 * unit, b.y + 2 * unit, h, rushing ? SDL_Color { 255, 190, 80, 255 } : kInk);
+    }
     runScript(renderer);
+    standStill(renderer);
 }
 
 PadPress padPress() { return press; }
+
+unsigned int padTicks() { return SDL_GetTicks() - pausedMs; }
+
+unsigned int padGameTicks()
+{
+    static unsigned int last = padTicks(), clock = last;
+    unsigned int now = padTicks();
+    clock += (now - last) * padSpeed() / 100;
+    last = now;
+    return clock;
+}
+
+int padSpeed() { return rushing ? 400 : 100; }
+
+void padArrived()
+{
+    arrived = active;
+    arrivedAt = SDL_GetTicks();
+}
+
+void padSpot()
+{
+    if (!active || atSpot) return;
+    PadScene scene = padHostScene();
+    inFight = scene == kSceneTurn;
+    bool calm = scene == kSceneMap || scene == kSceneTurn;
+    if (leaveWanted && calm) {
+        leaveWanted = false;
+        save(kAutoLeave);
+        return;
+    }
+    if (arrived && scene == kSceneMap && !padHostSpecialPointer() && SDL_GetTicks() - arrivedAt > 1200) {
+        arrived = false;
+        save(kAutoArea);
+    }
+}
+
+void padFight()
+{
+    if (!active) return;
+    inFight = true;
+    // Fights that stop and start again count as one.
+    if (fightSavedAt != 0 && SDL_GetTicks() - fightSavedAt < 45000) return;
+    fightSavedAt = std::max(1u, SDL_GetTicks());
+    arrived = false;
+    save(kAutoFight);
+}
+
+void padHurt(int damage, bool hero)
+{
+    if (active && damage > 0) padPhoneBump(hero ? 1 : 0);
+}
+
+// Everything waits here while the phone is folded or the app is away.
+static void standStill(SDL_Renderer* renderer)
+{
+    if (!away && !folded) return;
+    // First the game's loop gets a chance to save.
+    if (leaveWanted && SDL_GetTicks() - leaveAt < 500) return;
+    leaveWanted = false;
+    padPhoneStay(false);
+    Uint32 start = SDL_GetTicks();
+    SDL_PauseAudioDevice(1, 1);
+    SDL_PauseAudioDevice(2, 1);
+    bool here = false;
+    while ((away || folded) && !here) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_APP_WILLENTERBACKGROUND) away = true;
+            if (event.type == SDL_APP_DIDENTERFOREGROUND) away = false;
+            if (event.type == SDL_FINGERUP && folded && !away) here = true;
+            if (event.type == SDL_QUIT) {
+                SDL_PushEvent(&event);
+                here = true;
+                break;
+            }
+        }
+        int w = 0, h = 0, pw = 0, ph = 0;
+        if (padPhoneSize(&pw, &ph) && std::min(pw, ph) >= 540) shut = folded = false;
+        if (!away && folded) {
+            SDL_GetRendererOutputSize(renderer, &w, &h);
+            SDL_RenderSetViewport(renderer, nullptr);
+            SDL_RenderSetScale(renderer, 1, 1);
+            SDL_SetRenderDrawColor(renderer, 14, 14, 12, 255);
+            SDL_RenderClear(renderer);
+            float u = std::min(w, h) / 100.0f;
+            auto middle = [&](const char* s, float y, float size, SDL_Color c) {
+                size *= std::min(1.0f, w * 0.9f / textWidth(s, size));
+                text(renderer, s, (w - textWidth(s, size)) / 2, y, size, c);
+            };
+            middle("PAUSED", h / 2 - 18 * u, 16 * u, { 255, 214, 120, 255 });
+            middle("Unfold the phone to play on", h / 2 + 2 * u, 7 * u, { 236, 228, 208, 255 });
+            middle("or tap to play here", h / 2 + 12 * u, 5 * u, { 176, 160, 128, 255 });
+            runScript(renderer);
+            SDL_RenderPresent(renderer);
+        } else {
+            runScript(renderer);
+        }
+        SDL_Delay(30);
+    }
+    folded = false;
+    SDL_PauseAudioDevice(1, 0);
+    SDL_PauseAudioDevice(2, 0);
+    pausedMs += SDL_GetTicks() - start;
+}
 
 int padMenu(const std::vector<std::string>& items)
 {
