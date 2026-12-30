@@ -71,9 +71,33 @@ fn engine_of(master: &Path) -> Option<u8> {
     Some(if u32::from_le_bytes(last) as u64 == size { 2 } else { 1 })
 }
 
+/// Where the game's own settings say a file or folder is. Fixt, for one, sits
+/// in a folder inside the game and points at the archives beside it.
+fn setting(dir: &Path, key: &str) -> Option<PathBuf> {
+    let cfg = child(dir, "fallout.cfg").or_else(|| child(dir, "fallout2.cfg"))?;
+    let text = fs::read(cfg).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let value = text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case(key)).map(|(_, v)| v.trim().to_string()))?;
+    let mut path = dir.to_path_buf();
+    for part in value.split(['\\', '/']).filter(|p| !p.is_empty() && *p != ".") {
+        if part == ".." {
+            path = path.parent()?.to_path_buf();
+        } else if part.contains(':') {
+            return None;
+        } else {
+            path = child(&path, part)?;
+        }
+    }
+    path.exists().then_some(path)
+}
+
+fn archive(dir: &Path, name: &str, key: &str) -> Option<PathBuf> {
+    child(dir, name).or_else(|| setting(dir, key))
+}
+
 pub fn look_at(dir: &Path) -> Option<Game> {
-    let master = child(dir, "master.dat")?;
-    child(dir, "critter.dat")?;
+    let master = archive(dir, "master.dat", "master_dat")?;
+    archive(dir, "critter.dat", "critter_dat")?;
     let engine = engine_of(&master)?;
 
     let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -155,6 +179,20 @@ fn search(dir: &Path, depth: u32, seen: &mut HashSet<PathBuf>, found: &mut Vec<G
         return;
     }
     if let Some(game) = look_at(dir) {
+        // A mod in a folder inside the game goes before the plain game.
+        if child(dir, "master.dat").is_some() {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let inner = entry.path();
+                if inner.is_dir() && child(&inner, "master.dat").is_none() && setting(&inner, "master_dat").is_some_and(|m| m.parent() == Some(dir)) {
+                    if let Some(game) = look_at(&inner) {
+                        if !found.iter().any(|g| g.folder == game.folder) {
+                            found.push(game);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         if !found.iter().any(|g| g.folder == game.folder) {
             found.push(game);
         }
@@ -176,6 +214,20 @@ const TEXT_KINDS: &[&str] = &["lst", "txt", "msg", "gam", "cfg", "ini", "sve", "
 pub fn files(game: &Game) -> Vec<Item> {
     let mut items = Vec::new();
     walk(&game.path, "", game.engine, &mut items);
+    // What the mod shares with the game around it.
+    for (name, key) in [("master.dat", "master_dat"), ("critter.dat", "critter_dat")] {
+        if child(&game.path, name).is_none() {
+            if let Some(from) = setting(&game.path, key) {
+                let bytes = fs::metadata(&from).map(|m| m.len()).unwrap_or(0);
+                items.push(Item { from, to: name.into(), bytes, text: false, save: false });
+            }
+        }
+    }
+    if !items.iter().any(|i| i.to.to_lowercase().ends_with(".acm") && i.to.to_lowercase().contains("sound/music/")) {
+        if let Some(music) = setting(&game.path, "music_path1").or_else(|| setting(&game.path, "music_path2")) {
+            walk(&music, "data/sound/music", game.engine, &mut items);
+        }
+    }
     // Small things first, so that a wrong folder shows early.
     items.sort_by_key(|i| i.bytes);
     items
@@ -263,12 +315,26 @@ mod tests {
         assert!(files(&a).iter().any(|i| i.text));
         assert!(!files(&b).iter().any(|i| i.text));
 
+        // Fixt as its installer leaves it: inside the game, without archives.
+        let outer = root.join("Fallout 1 - Fixt");
+        for name in ["MASTER.DAT", "CRITTER.DAT"] {
+            fs::rename(one.join(name), outer.join(name)).unwrap();
+        }
+        fs::create_dir_all(outer.join("DATA").join("SOUND").join("MUSIC")).unwrap();
+        fs::write(outer.join("DATA").join("SOUND").join("MUSIC").join("01HUB.ACM"), b"m").unwrap();
+        fs::write(outer.join("DATA").join("plain.txt"), b"no").unwrap();
+        fs::write(one.join("fallout.cfg"), "[sound]\r\nmusic_path1=..\\data\\sound\\music\\\r\n[system]\r\nmaster_dat=..\\master.dat\r\ncritter_dat=..\\critter.dat\r\n").unwrap();
+        let mut names: Vec<String> = files(&look_at(&one).unwrap()).into_iter().map(|i| i.to).collect();
+        names.sort();
+        assert_eq!(names, ["DATA/SAVEGAME/SLOT01/SAVE.DAT", "DATA/a.lst", "critter.dat", "data/sound/music/01HUB.ACM", "master.dat"]);
+
         let mut seen = HashSet::new();
         let mut found = Vec::new();
         for e in fs::read_dir(&root).unwrap().flatten() {
             search(&e.path(), 2, &mut seen, &mut found);
         }
         assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|g| g.path == one));
         fs::remove_dir_all(root).unwrap();
     }
 }
