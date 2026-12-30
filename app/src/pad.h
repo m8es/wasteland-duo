@@ -76,6 +76,7 @@ PadHit padHostHit(int x, int y, int* outX, int* outY);
 bool padHostAim(int x, int y, bool hold, int* outX, int* outY);
 void padHostAimDone();
 bool padHostScroll(int dx, int dy); // one step
+int padHostHero(int* x, int* y); // where the hero stands on the screen; the tile
 bool padHostAttackArmed();
 void padHostArmAttack(bool on);
 bool padHostSpecialPointer(); // a skill or an item waits for its target

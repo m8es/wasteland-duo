@@ -159,7 +159,7 @@ index 7269ae1..ba61d89 100644
                  result = 0;
              }
 diff --git a/src/game/combat.cc b/src/game/combat.cc
-index 8a24868..df83bc9 100644
+index 8a24868..86c360c 100644
 --- a/src/game/combat.cc
 +++ b/src/game/combat.cc
 @@ -1,5 +1,6 @@
@@ -213,6 +213,36 @@ index 8a24868..df83bc9 100644
          scr_set_objs(obj->sid, obj->data.critter.combat.whoHitMe, NULL);
          exec_script_proc(obj->sid, SCRIPT_PROC_DESTROY);
  
+@@ -4472,6 +4489,17 @@ bool combat_to_hit(Object* target, int* accuracy)
+ }
+ 
+ // 0x423D98
++// Fists and blades on the phone: a tap on somebody far away walks there.
++static bool padWalkCloser(Object* target, int hitMode)
++{
++    int type = item_w_subtype(item_hit_with(obj_dude, hitMode), hitMode);
++    if ((type != ATTACK_TYPE_MELEE && type != ATTACK_TYPE_UNARMED) || anim_busy(obj_dude)) return false;
++    int points = isInCombat() ? obj_dude->data.critter.combat.ap : -1;
++    if (points == 0 || register_begin(ANIMATION_REQUEST_RESERVED) == -1) return false;
++    register_object_run_to_object(obj_dude, target, points, 0);
++    return register_end() == 0;
++}
++
+ void combat_attack_this(Object* a1)
+ {
+     if (a1 == NULL) {
+@@ -4506,6 +4534,11 @@ void combat_attack_this(Object* a1)
+         gsound_play_sfx_file(sfx);
+         return;
+     case COMBAT_BAD_SHOT_OUT_OF_RANGE:
++        if (padActive() && a1 != obj_dude && padWalkCloser(a1, hitMode)) {
++            char text[] = "You walk closer.";
++            display_print(text);
++            return;
++        }
+         messageListItem.num = 102; // Target out of range.
+         if (message_search(&combat_message_file, &messageListItem)) {
+             display_print(messageListItem.text);
 diff --git a/src/game/display.cc b/src/game/display.cc
 index c5df11c..26997bd 100644
 --- a/src/game/display.cc

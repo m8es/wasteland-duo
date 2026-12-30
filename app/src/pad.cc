@@ -462,6 +462,47 @@ namespace {
         release();
     }
 
+    // The view goes along when the hero walks toward the edge, and to the hero
+    // when a turn in a fight begins.
+    int heroTile = -1, followX = -1, followY = -1;
+    bool following = false, wasWaiting = false;
+    Uint32 followAt = 0;
+
+    void follow()
+    {
+        PadScene scene = padHostScene();
+        bool begins = scene == kSceneTurn && wasWaiting;
+        wasWaiting = scene == kSceneWait && inFight;
+        if ((scene != kSceneMap && scene != kSceneTurn) || (track != kIdle && track != kDone) || !steps.empty()) {
+            following = false;
+            return;
+        }
+        int x = 0, y = 0;
+        int tile = padHostHero(&x, &y);
+        bool walks = tile != heroTile && heroTile != -1;
+        heroTile = tile;
+        if (tile == -1) return;
+        bool far = x < viewW / 5 || x > viewW * 4 / 5 || y < 90 || y > 290;
+        if (far && (walks || begins)) {
+            following = true;
+            followX = followY = -9999;
+        }
+        if (!following || SDL_GetTicks() - followAt < 33) return;
+        followAt = SDL_GetTicks();
+        int dx = x - viewW / 2, dy = y - 180;
+        // The map ends here, or the hero is in the middle.
+        dx = dx > 40 ? 1 : dx < -40 ? -1 : 0;
+        dy = dy > 30 ? 1 : dy < -30 ? -1 : 0;
+        if ((dx == 0 && dy == 0) || (x == followX && y == followY)) {
+            following = false;
+            return;
+        }
+        followX = x;
+        followY = y;
+        if (dx != 0) padHostScroll(dx, 0);
+        if (dy != 0) padHostScroll(0, dy);
+    }
+
     // Holding still, and scrolling, happen without new events.
     // The app is left or the phone is folded: save, then stand still.
     void leave(bool gone)
@@ -620,6 +661,7 @@ namespace {
     void tick()
     {
         moveControl();
+        follow();
         if (menuOfSaves && !menuOpen) {
             menuOfSaves = false;
             if (menuChoice >= 0) {
@@ -1110,6 +1152,25 @@ namespace {
                 script.until = now + 90;
             } else {
                 printf("pad: no answer %s of %zu\n", arg, answerRects.size());
+            }
+        } else if (strcmp(word, "foe") == 0) {
+            // A tap on the enemy nearest to the middle.
+            std::vector<PadTag> all;
+            padHostTags(&all, true);
+            float best = 1e9f;
+            for (const PadTag& tag : all) {
+                float d = hypotf(tag.x - viewW / 2.0f, tag.y - 190.0f);
+                d += tag.color == 2 ? 0 : 1000;
+                if (tag.color > 0 && d < best && tag.y > 10 && tag.y < 350) {
+                    best = d;
+                    outAt(static_cast<float>(tag.x), static_cast<float>(tag.y) + 25, &script.x2, &script.y2);
+                }
+            }
+            printf("pad: foe %s, %zu tags\n", best < 1e8f ? "tapped" : "none", all.size());
+            if (best < 1e8f) {
+                fingerDown(77, script.x2, script.y2);
+                script.lifting = true;
+                script.until = now + 90;
             }
         } else if (strcmp(word, "size") == 0) {
             // The phone is folded or unfolded: size 466x678

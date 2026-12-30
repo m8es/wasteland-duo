@@ -186,19 +186,26 @@ fn search(dir: &Path, depth: u32, seen: &mut HashSet<PathBuf>, found: &mut Vec<G
         return;
     }
     if let Some(game) = look_at(dir) {
-        // A mod in a folder inside the game goes before the plain game.
+        // Mods in folders inside the game: Fixt takes the plain game's place,
+        // a new story comes as well.
+        let mut plain = true;
         if child(dir, "master.dat").is_some() {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
                 let inner = entry.path();
-                if inner.is_dir() && child(&inner, "master.dat").is_none() && setting(&inner, "master_dat").is_some_and(|m| m.parent() == Some(dir)) {
-                    if let Some(game) = look_at(&inner) {
-                        if !found.iter().any(|g| g.folder == game.folder) {
-                            found.push(game);
-                        }
-                        return;
+                if !inner.is_dir() || (child(&inner, "master.dat").is_none() && setting(&inner, "master_dat").is_none_or(|m| m.parent() != Some(dir))) {
+                    continue;
+                }
+                if let Some(inner_game) = look_at(&inner) {
+                    plain &= inner_game.order > 20 && inner_game.folder != game.folder;
+                    if !found.iter().any(|g| g.folder == inner_game.folder) {
+                        found.push(inner_game);
                     }
                 }
             }
+        }
+        // The folder where the mods wait for the phone holds no game itself.
+        if !plain || dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("iphone")) {
+            return;
         }
         if !found.iter().any(|g| g.folder == game.folder) {
             found.push(game);
@@ -358,12 +365,24 @@ mod tests {
         fs::write(one.join("mod.cfg"), "[system]\r\nmaster_dat=..\\master.dat\r\ncritter_patches=mod_critter.dat\r\n").unwrap();
         assert_eq!(card(&a), "Fallout\n1\nWith Fixt, 1997\n10\ncritter_patches=mod_critter.dat\n");
 
+        // The mods made ready for the phone, beside the archives they share.
+        let ready = root.join("Fallout Mods").join("iPhone");
+        fs::create_dir_all(ready.join("Nevada")).unwrap();
+        fs::create_dir_all(ready.join("Sonora")).unwrap();
+        for d in [&ready, &ready.join("Sonora")] {
+            fs::write(d.join("master.dat"), &master).unwrap();
+            fs::write(d.join("critter.dat"), b"x").unwrap();
+        }
+        fs::write(ready.join("Nevada").join("mod.cfg"), "[system]\r\nmaster_dat=..\\master.dat\r\ncritter_dat=..\\critter.dat\r\n").unwrap();
+
         let mut seen = HashSet::new();
         let mut found = Vec::new();
         for e in fs::read_dir(&root).unwrap().flatten() {
             search(&e.path(), 2, &mut seen, &mut found);
         }
-        assert_eq!(found.len(), 2);
+        let mut names: Vec<&str> = found.iter().map(|g| g.folder.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Fallout 2 Restoration", "Fallout Fixt", "Nevada", "Sonora"]);
         assert!(found.iter().any(|g| g.path == one));
         fs::remove_dir_all(root).unwrap();
     }

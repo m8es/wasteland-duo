@@ -70,8 +70,117 @@ index 4a41021..cd43574 100644
  if((NOT ANDROID) AND (NOT IOS) AND (NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten"))
      add_executable(ce-dat-tool
          "tools/dat_tool.cc"
+diff --git a/src/audio.cc b/src/audio.cc
+index 7744f6c..906cd5e 100644
+--- a/src/audio.cc
++++ b/src/audio.cc
+@@ -14,6 +14,10 @@
+ #include "sound.h"
+ #include "sound_decoder.h"
+ 
++#define DR_MP3_IMPLEMENTATION
++#define DR_MP3_NO_STDIO
++#include "dr_mp3.h"
++
+ namespace fallout {
+ 
+ enum AudioFlags : int {
+@@ -47,6 +51,7 @@ enum AudioOpenMode : int {
+     AUDIO_OPEN_MODE_COMPRESSED = 1, // ACM
+     AUDIO_OPEN_MODE_WAV = 2,
+     AUDIO_OPEN_MODE_OGG = 3,
++    AUDIO_OPEN_MODE_MP3 = 4,
+ };
+ 
+ static bool defaultCompressionFunc(char* filePath);
+@@ -186,6 +191,46 @@ done:
+     return success;
+ }
+ 
++static bool audioIsMp3Path(const char* filePath)
++{
++    const char* dot = strrchr(filePath, '.');
++    return dot != nullptr && compat_stricmp(dot + 1, "mp3") == 0;
++}
++
++// Fallout: Yesterday plays such files from its scripts.
++static bool audioDecodeMp3(File* stream, AudioFileInfo* info, unsigned char** dataPtr, int* sizePtr)
++{
++    int fileSize = fileGetSize(stream);
++    if (fileSize <= 0) {
++        return false;
++    }
++
++    unsigned char* fileData = reinterpret_cast<unsigned char*>(internal_malloc_safe(fileSize, __FILE__, __LINE__));
++    drmp3_int16* samples = nullptr;
++    drmp3_config config = {};
++    drmp3_uint64 frames = 0;
++    if (fileRead(fileData, 1, fileSize, stream) == static_cast<size_t>(fileSize)) {
++        samples = drmp3_open_memory_and_read_pcm_frames_s16(fileData, fileSize, &config, &frames, nullptr);
++    }
++    internal_free_safe(fileData, __FILE__, __LINE__);
++
++    if (samples == nullptr || frames == 0) {
++        drmp3_free(samples, nullptr);
++        return false;
++    }
++
++    int length = static_cast<int>(frames * config.channels * sizeof(drmp3_int16));
++    *dataPtr = reinterpret_cast<unsigned char*>(internal_malloc_safe(length, __FILE__, __LINE__));
++    memcpy(*dataPtr, samples, length);
++    *sizePtr = length;
++    drmp3_free(samples, nullptr);
++
++    info->channels = config.channels;
++    info->sampleRate = config.sampleRate;
++    info->bitsPerSample = 16;
++    return true;
++}
++
+ // AudioOpen
+ // 0x41A2EC
+ int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
+@@ -196,6 +241,8 @@ int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
+     AudioOpenMode openMode;
+     if (audioIsWavePath(path)) {
+         openMode = AUDIO_OPEN_MODE_WAV;
++    } else if (audioIsMp3Path(path)) {
++        openMode = AUDIO_OPEN_MODE_MP3;
+     } else if (oggDecoderIsFilePath(path)) {
+         openMode = AUDIO_OPEN_MODE_OGG;
+     } else if (queryCompressedFunc(path)) {
+@@ -231,12 +278,14 @@ int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
+     audioFile->flags = AUDIO_IN_USE;
+     audioFile->stream = stream;
+ 
+-    if (openMode == AUDIO_OPEN_MODE_WAV || openMode == AUDIO_OPEN_MODE_OGG) {
++    if (openMode == AUDIO_OPEN_MODE_WAV || openMode == AUDIO_OPEN_MODE_OGG || openMode == AUDIO_OPEN_MODE_MP3) {
+         AudioFileInfo decodedInfo = {};
+         audioFile->flags |= AUDIO_MEMORY;
+         bool decoded = false;
+         if (openMode == AUDIO_OPEN_MODE_WAV) {
+             decoded = audioDecodeWave(stream, &decodedInfo, &(audioFile->data), &(audioFile->fileSize));
++        } else if (openMode == AUDIO_OPEN_MODE_MP3) {
++            decoded = audioDecodeMp3(stream, &decodedInfo, &(audioFile->data), &(audioFile->fileSize));
+         } else {
+             AudioFileInfo audioFileInfo = {};
+             decoded = oggDecoderDecode(stream, &audioFileInfo, &(audioFile->data), &(audioFile->fileSize));
+@@ -266,6 +315,13 @@ int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
+     } else if (openMode == AUDIO_OPEN_MODE_COMPRESSED) {
+         audioFile->flags |= AUDIO_COMPRESSED;
+         audioFile->soundDecoder = soundDecoderInit(audioSoundDecoderReadHandler, audioFile->stream, &(audioFile->channels), &(audioFile->sampleRate), &(audioFile->fileSize));
++        if (audioFile->soundDecoder == nullptr) {
++            // Not a sound this engine knows: silence instead of a crash.
++            fileClose(stream);
++            memset(audioFile, 0, sizeof(*audioFile));
++            debugPrint("AudioOpen: Couldn't decode %s\n", path);
++            return -1;
++        }
+         audioFile->fileSize *= 2;
+         audioFile->bitsPerSample = 16;
+ 
 diff --git a/src/combat.cc b/src/combat.cc
-index 105ada4..9e09574 100644
+index 105ada4..d779d4d 100644
 --- a/src/combat.cc
 +++ b/src/combat.cc
 @@ -1,5 +1,6 @@
@@ -107,6 +216,45 @@ index 105ada4..9e09574 100644
      critterAdjustHitPoints(target, -damage);
  
      if (target == gDude) {
+@@ -6097,6 +6103,17 @@ bool _combat_to_hit(Object* target, int* accuracy, MeleeApproach* approach)
+ }
+ 
+ // 0x4267CC
++// Fists and blades on the phone: a tap on somebody far away walks there.
++static bool padWalkCloser(Object* target, HitMode hitMode)
++{
++    AttackType type = weaponGetAttackTypeForHitMode(critterGetWeaponForHitMode(gDude, hitMode), hitMode);
++    if ((type != ATTACK_TYPE_MELEE && type != ATTACK_TYPE_UNARMED) || animationIsBusy(gDude)) return false;
++    int points = isInCombat() ? gDude->data.critter.combat.ap : -1;
++    if (points == 0 || reg_anim_begin(ANIMATION_REQUEST_RESERVED) == -1) return false;
++    animationRegisterRunToObject(gDude, target, points, 0);
++    return reg_anim_end() == 0;
++}
++
+ void _combat_attack_this(Object* target, bool allowMeleeApproach)
+ {
+     if (target == nullptr || (gCombatState & COMBAT_STATE_PLAYER_TURN) == 0) {
+@@ -6132,12 +6149,20 @@ void _combat_attack_this(Object* target, bool allowMeleeApproach)
+         return;
+     }
+     case COMBAT_BAD_SHOT_OUT_OF_RANGE:
++        if (padActive() && target != gDude && padWalkCloser(target, hitMode)) {
++            displayMonitorAddMessage("You walk closer.");
++            return;
++        }
+         messageListItem.num = 102; // Target out of range.
+         if (messageListGetItem(&gCombatMessageList, &messageListItem)) {
+             displayMonitorAddMessage(messageListItem.text);
+         }
+         return;
+     case COMBAT_BAD_SHOT_NOT_ENOUGH_AP:
++        if (padActive() && hasApproach && padWalkCloser(target, hitMode)) {
++            displayMonitorAddMessage("You walk closer.");
++            return;
++        }
+         messageListItem.num = 100; // You need %d action points.
+         if (messageListGetItem(&gCombatMessageList, &messageListItem)) {
+             int actionPointsRequired = hasApproach
 diff --git a/src/display_monitor.cc b/src/display_monitor.cc
 index b613310..0154cc9 100644
 --- a/src/display_monitor.cc

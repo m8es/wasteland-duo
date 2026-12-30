@@ -163,6 +163,16 @@ void padHostAimDone()
     }
 }
 
+int padHostHero(int* x, int* y)
+{
+    if (gDude == nullptr) return -1;
+    Rect r;
+    objectGetRect(gDude, &r);
+    *x = (PAD_LEFT(r) + PAD_RIGHT(r)) / 2;
+    *y = (PAD_TOP(r) + PAD_BOTTOM(r)) / 2;
+    return gDude->tile;
+}
+
 void padHostTags(std::vector<PadTag>* tags, bool all)
 {
     for (Object* o = objectFindFirstAtElevation(gElevation); o != nullptr; o = objectFindNextAtElevation()) {
