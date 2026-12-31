@@ -158,6 +158,7 @@ PadHit padHostHit(int x, int y, int* outX, int* outY)
     if (top != nullptr && topId != PAD_ISO && topId != 0) {
         if (Button* b = buttonNear(top, x, y, 14, outX, outY)) {
             if (getenv("PAD_LOG") != nullptr) printf("pad: button down %d bag %d window %d\n", PAD_DOWN(b), padBagOpen(), top->id);
+            if (topId == PAD_BAR && PAD_RIGHT(b->rect) - PAD_LEFT(b->rect) > 150) return kHitWeapon;
             return isItem(b) ? kHitItem : kHitButton;
         }
         if (buttonOfLabel(top, x, y, outX, outY)) return kHitButton;
@@ -199,7 +200,7 @@ void padHostKey(int scancode)
     SDL_PushEvent(&event);
 }
 
-bool padHostAttackArmed() { return armed; }
+bool padHostAttackArmed() { return armed || weaponReady(); }
 void padHostArmAttack(bool on) { armed = on; }
 
 bool padWantsItemMenu(bool ownBag)

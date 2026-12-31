@@ -108,9 +108,9 @@ def music(fallout2, target):
         for part in ("data", "sound", "music"):
             there = child(there, part) or os.path.join(there, part)
             os.makedirs(there, exist_ok=True)
-        have = {n.lower() for n in os.listdir(there)}
+        have = {n.lower().rsplit(".", 1)[0] for n in os.listdir(there)}
         for name in os.listdir(folder):
-            if name.lower().endswith(".acm") and name.lower() not in have:
+            if name.lower().endswith(".acm") and name.lower()[:-4] not in have:
                 shutil.copyfile(os.path.join(folder, name), os.path.join(there, name))
         return
 
@@ -169,6 +169,7 @@ def yesterday(d, f2, work, out):
     pack(os.path.join(base, "f2_res.dat"), os.path.join(out, "f2_res.dat"))
     for name in ("patch001.dat", "patch002.dat"):
         pack(os.path.join(base, name), os.path.join(out, name))
+    music(f2, out)
     config(out)
 
 
@@ -184,6 +185,7 @@ def mutants(d, f2, work, out):
         shutil.copyfile(path, to)
     with open(os.path.join(mods, "mods_order.txt"), "w") as f:
         f.write("mr.dat\n")
+    music(f2, out)
     config(out)
 
 

@@ -49,6 +49,11 @@ static bool padTalking() { return in(GameMode::kDialog) || in(GameMode::kBarter)
 #define PAD_SCROLL mapScroll
 #define PAD_POINT _mouse_set_position
 
+namespace fallout {
+// The weapon in the bar was tapped: the game shows its crosshair.
+static bool weaponReady() { return gameMouseGetMode() == GAME_MOUSE_MODE_CROSSHAIR; }
+}
+
 #include "pad_shared.h"
 
 namespace fallout {
@@ -113,11 +118,12 @@ bool padHostAim(int x, int y, bool hold, int* outX, int* outY)
     auto any = [] { return gameMouseGetObjectUnderCursor(OBJ_TYPE_INVALID, true, gElevation); };
     if (special()) {
         if (!searchAround(x, y, 14, [&] { Object* o = any(); return o != nullptr && typeOf(o) != OBJ_TYPE_WALL && typeOf(o) != OBJ_TYPE_MISC; }, outX, outY)) {
-            *outX = x;
-            *outY = y;
+            padHostCancelPointer();
+            return false;
         }
         return true;
     }
+    if (!hold && weaponReady()) armed = true;
     if (hold) {
         if (!searchAround(x, y, 14, [&] { Object* o = any(); return useful(o) || o == gDude; }, outX, outY)
             && !searchAround(x, y, 0, [&] { return any() != nullptr; }, outX, outY)) {
@@ -133,8 +139,12 @@ bool padHostAim(int x, int y, bool hold, int* outX, int* outY)
             gameMouseSetMode(GAME_MOUSE_MODE_CROSSHAIR);
             return true;
         }
-        // A miss: the button stays lit until something is hit.
-        if (armed) return false;
+        // Nobody there: no attack after all.
+        if (armed) {
+            armed = false;
+            padHostCancelPointer();
+            return false;
+        }
     }
     PAD_POINT(x, y);
     Object* at = any();
@@ -210,6 +220,7 @@ std::string padHostAttackName()
     if (interfaceGetCurrentHitMode(&hitMode, &aiming) == -1) return "";
     Object* weapon = nullptr;
     interfaceGetActiveItem(&weapon);
+    if (weapon != nullptr && itemGetType(weapon) != ITEM_TYPE_WEAPON) return "";
     std::string name = weapon != nullptr ? itemGetName(weapon) : hitMode == HIT_MODE_KICK || hitMode >= FIRST_ADVANCED_KICK_HIT_MODE ? "Kick" : "Punch";
     char cost[48];
     snprintf(cost, sizeof(cost), "%s: costs %d AP, you have %d", aiming ? ", aimed" : "", itemGetActionPointCost(gDude, hitMode, aiming), gDude->data.critter.combat.ap);

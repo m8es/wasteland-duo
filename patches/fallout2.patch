@@ -444,6 +444,48 @@ index cc2015d..5515070 100644
      paletteSetEntries(gPaletteBlack);
  
      gameMovieMarkSeen(movie);
+diff --git a/src/game_sound.cc b/src/game_sound.cc
+index f39bd9b..15491af 100644
+--- a/src/game_sound.cc
++++ b/src/game_sound.cc
+@@ -1871,15 +1871,20 @@ int gameSoundFindBackgroundSoundPath(char* dest, const char* src)
+         ".wav",
+         ".OGG",
+         ".ogg",
++        ".MP3",
++        ".mp3",
+     };
+ 
++    // The last two: the phone's games keep their music there, whatever the settings say.
+     const char* paths[] = {
+         _sound_music_path1,
+         _sound_music_path2,
++        "data\\sound\\music\\",
++        "sound\\music\\",
+     };
+ 
+     char path[COMPAT_MAX_PATH + 1];
+-    for (int pathIndex = 0; pathIndex < 2; pathIndex++) {
++    for (int pathIndex = 0; pathIndex < 4; pathIndex++) {
+         const char* basePath = paths[pathIndex];
+         for (const char* extension : kMusicExtensions) {
+             size_t len = strlen(src) + strlen(extension);
+@@ -1896,6 +1901,7 @@ int gameSoundFindBackgroundSoundPath(char* dest, const char* src)
+             if (dbGetFileSize(path, &fileSize) == 0) {
+                 strncpy(dest, path, COMPAT_MAX_PATH);
+                 dest[COMPAT_MAX_PATH] = '\0';
++                if (getenv("PAD_SHOTS") != nullptr) printf("music: %s\n", path);
+                 return 0;
+             }
+         }
+@@ -1909,6 +1915,7 @@ int gameSoundFindBackgroundSoundPath(char* dest, const char* src)
+         debugPrint("-- find failed ");
+     }
+ 
++    if (getenv("PAD_SHOTS") != nullptr) printf("music: %s is missing\n", src);
+     return -1;
+ }
+ 
 diff --git a/src/game_speed.cc b/src/game_speed.cc
 index 0841844..e239729 100644
 --- a/src/game_speed.cc
@@ -945,7 +987,7 @@ index da57b3d..b7e60e3 100644
      if (count > ARRAY_MAX_SIZE) return false; // sanity bound against corrupt data
  
 diff --git a/src/svga.cc b/src/svga.cc
-index b41c167..7519389 100644
+index b41c167..591861b 100644
 --- a/src/svga.cc
 +++ b/src/svga.cc
 @@ -20,6 +20,7 @@
@@ -994,7 +1036,15 @@ index b41c167..7519389 100644
          return false;
      }
  
-@@ -700,9 +714,17 @@ void renderFrame(SDL_Point cursorPosition)
+@@ -587,6 +601,7 @@ static void destroyRenderer()
+ 
+     if (gSdlRenderer != nullptr) {
+         SDL_DestroyRenderer(gSdlRenderer);
++        padRendererGone();
+         gSdlRenderer = nullptr;
+     }
+ }
+@@ -700,9 +715,17 @@ void renderFrame(SDL_Point cursorPosition)
      if (shouldClearOutput()) {
          SDL_RenderClear(gSdlRenderer);
      }

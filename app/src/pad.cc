@@ -245,7 +245,6 @@ namespace {
     void layout()
     {
         knobs.clear();
-        PadScene scene = padHostScene();
         if (padHostMainMenu()) {
             if (menuSavesAt == 0 || SDL_GetTicks() - menuSavesAt > 5000) {
                 menuSavesAt = std::max(1u, SDL_GetTicks());
@@ -261,42 +260,7 @@ namespace {
             knobs.push_back({ kLetters, kIconNone, "Aa", { picture.x + 12 * unit, picture.y + 12 * unit, 40 * unit, 34 * unit }, large(), true });
             return;
         }
-        if (scene != kSceneMap && scene != kSceneTurn) {
-            return;
-        }
-
-        float size = 46 * unit, gap = 6 * unit;
-        float left = picture.x + 6 * unit;
-        float right = picture.x + picture.w - size - 6 * unit;
-        float bottom = picture.y + (viewH - 100) * unit - size - 8 * unit;
-
-        auto add = [&](int id, PadIcon icon, const char* label, float x, float y, bool on = false) {
-            knobs.push_back({ id, icon, label, { x, y, size, size }, on, false });
-        };
-        auto at = [&](int n) { return bottom - n * (size + gap); };
-
-        add(kMenu, kIconMenu, "MENU", left + 6 * unit, picture.y + 12 * unit); // clear of the round corner
-
-        if (padHostSpecialPointer()) {
-            add(kCancel, kIconBack, "CANCEL", right, at(0));
-            return;
-        }
-
-        bool armed = padHostAttackArmed();
-        bool showing = tagsUntil > SDL_GetTicks();
-        if (scene == kSceneTurn) {
-            add(kEnd, kIconEnd, "END TURN", right, at(0));
-            add(kAim, kIconAim, "AIM", right, at(1));
-            add(kSwap, kIconSwap, "WEAPON", right, at(2));
-            add(kAttack, kIconAttack, "ATTACK", right, at(3), armed);
-            add(kPeace, kIconPeace, "END FIGHT", left, at(0));
-            add(kSkills, kIconSkills, "SKILLS", left, at(1));
-        } else {
-            add(kAttack, kIconAttack, "ATTACK", right, at(0), armed);
-            add(kSkills, kIconSkills, "SKILLS", right, at(1));
-            add(kShow, kIconShow, "SHOW", right, at(2), showing);
-            add(kSave, kIconSave, "SAVE", left, at(0));
-        }
+        // Nothing lies over the map: the game's own bar below does it all.
     }
 
     void fingerDown(SDL_FingerID id, float x, float y)
@@ -357,7 +321,10 @@ namespace {
         snapped = true;
         if (getenv("PAD_LOG") != nullptr) printf("pad: hit %d -> %d,%d\n", hit, snapX, snapY);
 
-        if (hit == kHitButton || hit == kHitNothing) {
+        if (hit == kHitWeapon) {
+            // Tap: attack with it. Hold: aimed shots, bursts, reloading.
+            track = kWaiting;
+        } else if (hit == kHitButton || hit == kHitNothing) {
             press = kPressNone;
             queue(snapX, snapY, 0, 20);
             queue(snapX, snapY, 1, 40);
@@ -454,6 +421,9 @@ namespace {
                     aimPending = true;
                     click(ax, ay, kPressTap);
                 }
+            } else if (hit == kHitWeapon && !padHostSpecialPointer() && !padHostAttackName().empty()) {
+                // Not the game's own way, which starts a fight with nobody.
+                padHostArmAttack(!padHostAttackArmed());
             } else if (hit == kHitOutside) {
                 padHostKey(SDL_SCANCODE_ESCAPE);
             } else {
@@ -696,6 +666,10 @@ namespace {
                     queue(ax, ay, 1, 600);
                     queue(ax, ay, 0, 25, true);
                 }
+            } else if (hit == kHitWeapon) {
+                padPhoneBump(1);
+                track = kDone;
+                padHostKey(SDL_SCANCODE_N);
             } else if (hit == kHitItem) {
                 padPhoneBump(1);
                 track = kDone;
@@ -790,7 +764,6 @@ namespace {
     void drawKnobs(SDL_Renderer* r)
     {
         layout();
-        std::string attackName;
         for (const Knob& knob : knobs) {
             bool down = pushedKnob == knob.id;
             SDL_FRect b = knob.rect;
@@ -831,17 +804,19 @@ namespace {
             text(r, knob.label, b.x + (b.w - w) / 2, b.y + b.h * 0.79f - h / 2, h, ink);
         }
 
-        // What a tap on an enemy will do.
-        if (!knobs.empty() && padHostScene() == kSceneTurn) {
-            attackName = padHostAttackName();
-            if (!attackName.empty()) {
-                float h = 15 * unit;
-                float w = textWidth(attackName.c_str(), h) + 14 * unit;
-                SDL_FRect b = { picture.x + (picture.w - w) / 2, picture.y + 6 * unit, w, 19 * unit };
-                box(r, kIconDisc, b, 5 * unit, kDark);
-                text(r, attackName.c_str(), b.x + 7 * unit, b.y + 2 * unit, h, kInk);
-            }
-        }
+        // What the next tap will do.
+        PadScene scene = padHostScene();
+        if (scene != kSceneMap && scene != kSceneTurn) return;
+        std::string words;
+        if (padHostSpecialPointer()) words = "Tap what to use it on, or the bare ground to stop";
+        else if (padHostAttackArmed()) words = "Tap who to attack, or the bare ground to stop";
+        else if (scene == kSceneTurn) words = padHostAttackName();
+        if (words.empty()) return;
+        float h = 15 * unit;
+        float w = textWidth(words.c_str(), h) + 14 * unit;
+        SDL_FRect b = { picture.x + (picture.w - w) / 2, picture.y + 6 * unit, w, 19 * unit };
+        box(r, kIconDisc, b, 5 * unit, kDark);
+        text(r, words.c_str(), b.x + 7 * unit, b.y + 2 * unit, h, kInk);
     }
 
     void drawTags(SDL_Renderer* r)
@@ -1178,6 +1153,13 @@ namespace {
         } else if (strcmp(word, "size") == 0) {
             // The phone is folded or unfolded: size 466x678
             setenv("PAD_SIZE", arg, 1);
+        } else if (strcmp(word, "window") == 0) {
+            // The phone tells about a new size, even when it is the old one.
+            SDL_Event event;
+            SDL_zero(event);
+            event.type = SDL_WINDOWEVENT;
+            event.window.event = SDL_WINDOWEVENT_SIZE_CHANGED;
+            SDL_PushEvent(&event);
         } else if (strcmp(word, "app") == 0) {
             // The app is left (app 0) and comes back (app 1).
             SDL_Event event;
@@ -1444,6 +1426,16 @@ bool padFilmWords(const char* words)
     if (!filmOn) return false;
     filmWords = plain(words);
     return true;
+}
+
+// A new renderer can lie at the same address as the old one, so its address
+// says nothing about whether the textures are still there.
+void padRendererGone()
+{
+    atlas = nullptr;
+    atlasOwner = nullptr;
+    filmTexture = nullptr;
+    filmOwner = nullptr;
 }
 
 static void drawFilm(SDL_Renderer* renderer)

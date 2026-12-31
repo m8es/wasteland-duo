@@ -104,6 +104,8 @@ def main():
             put(z.getinfo(name), "data/" + rel.lower().replace("\\", "/"))
         with open(os.path.join(part, "mods", "mods_order.txt"), "w") as f:
             f.write("mr.dat\n")
+    if mod != "Sonora":
+        mods.music(fallout2, part)
     mods.config(part, own_archives=mod == "Sonora")
     os.rename(part, target)
     print("ready")

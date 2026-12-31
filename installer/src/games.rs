@@ -237,10 +237,19 @@ pub fn files(game: &Game) -> Vec<Item> {
             }
         }
     }
-    if !items.iter().any(|i| i.to.to_lowercase().ends_with(".acm") && i.to.to_lowercase().contains("sound/music/")) {
-        if let Some(music) = setting(&game.path, "music_path1").or_else(|| setting(&game.path, "music_path2")) {
-            walk(&music, "data/sound/music", game.engine, &mut items);
-        }
+    // Fixt has a few tracks of its own and plays the rest from the game around it.
+    for key in ["music_path1", "music_path2"] {
+        let Some(music) = setting(&game.path, key) else { continue };
+        let have: HashSet<String> = items
+            .iter()
+            .map(|i| i.to.to_lowercase())
+            .filter(|t| t.contains("sound/music/"))
+            .filter_map(|t| t.rsplit_once('/').map(|(_, n)| n.to_string()))
+            .collect();
+        let mut more = Vec::new();
+        walk(&music, "data/sound/music", game.engine, &mut more);
+        more.retain(|i| !have.contains(&i.to.rsplit_once('/').map(|(_, n)| n.to_lowercase()).unwrap_or_default()));
+        items.extend(more);
     }
     // The phone tells DATA and data apart: one spelling for each folder.
     let mut spelling: HashMap<String, String> = HashMap::new();
@@ -356,11 +365,14 @@ mod tests {
         }
         fs::create_dir_all(outer.join("DATA").join("SOUND").join("MUSIC")).unwrap();
         fs::write(outer.join("DATA").join("SOUND").join("MUSIC").join("01HUB.ACM"), b"m").unwrap();
+        fs::write(outer.join("DATA").join("SOUND").join("MUSIC").join("02MSTRLR.ACM"), b"m").unwrap();
         fs::write(outer.join("DATA").join("plain.txt"), b"no").unwrap();
+        fs::create_dir_all(one.join("DATA").join("SOUND").join("MUSIC")).unwrap();
+        fs::write(one.join("DATA").join("SOUND").join("MUSIC").join("02mstrlr.acm"), b"own").unwrap();
         fs::write(one.join("fallout.cfg"), "[sound]\r\nmusic_path1=..\\data\\sound\\music\\\r\n[system]\r\nmaster_dat=..\\master.dat\r\ncritter_dat=..\\critter.dat\r\n").unwrap();
         let mut names: Vec<String> = files(&look_at(&one).unwrap()).into_iter().map(|i| i.to).collect();
         names.sort();
-        assert_eq!(names, ["DATA/a.lst", "DATA/sound/music/01HUB.ACM", "critter.dat", "master.dat"]);
+        assert_eq!(names, ["DATA/SOUND/MUSIC/01HUB.ACM", "DATA/SOUND/MUSIC/02mstrlr.acm", "DATA/a.lst", "critter.dat", "master.dat"]);
 
         fs::write(one.join("mod.cfg"), "[system]\r\nmaster_dat=..\\master.dat\r\ncritter_patches=mod_critter.dat\r\n").unwrap();
         assert_eq!(card(&a), "Fallout\n1\nWith Fixt, 1997\n10\ncritter_patches=mod_critter.dat\n");

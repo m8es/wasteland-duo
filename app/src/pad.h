@@ -36,6 +36,7 @@ enum PadHit {
     kHitMap, // the ground
     kHitOutside, // beside a small window: closes it
     kHitWorld,
+    kHitWeapon, // the weapon in the bar
 };
 
 // How the current press of the virtual mouse came to be.
@@ -56,6 +57,7 @@ bool padMouse(int* x, int* y, int* buttons, int* wheelX, int* wheelY); // button
 void padSides(const SDL_Surface* picture); // looks whether a menu leaves the sides black
 void padBegin(SDL_Renderer* renderer, int width, int height); // before the picture is drawn
 void padEnd(SDL_Renderer* renderer); // draws the buttons
+void padRendererGone(); // its textures went with it
 PadPress padPress();
 int padMenu(const std::vector<std::string>& items); // big list, returns the choice, -1 for none
 bool padHidesCursor();
