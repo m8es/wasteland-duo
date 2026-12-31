@@ -347,7 +347,7 @@ index d06e75f..7becf77 100644
 +
  } // namespace fallout
 diff --git a/src/game_mouse.cc b/src/game_mouse.cc
-index 7de959d..3a3c2a7 100644
+index 7de959d..390dd6e 100644
 --- a/src/game_mouse.cc
 +++ b/src/game_mouse.cc
 @@ -1,5 +1,8 @@
@@ -359,7 +359,20 @@ index 7de959d..3a3c2a7 100644
  #include <assert.h>
  #include <stdio.h>
  #include <string.h>
-@@ -1381,16 +1384,28 @@ void _gmouse_handle_event(int mouseX, int mouseY, MouseButtonEvent mouseEvent)
+@@ -1143,6 +1146,12 @@ void _gmouse_handle_event(int mouseX, int mouseY, MouseButtonEvent mouseEvent)
+     if (gameMouseClickOnInterfaceBar()) {
+         return;
+     }
++    if (padActive() && padPress() == kPressHold) {
++        if ((mouseEvent & MouseButtonEvent::LeftButtonDownRepeat) == MouseButtonEvent::LeftButtonDownRepeat) {
++            padHostHoldMenu();
++        }
++        return;
++    }
+     if (mapEdgeIsOverClippedArea(mouseX, mouseY)) {
+         return;
+     }
+@@ -1381,16 +1390,28 @@ void _gmouse_handle_event(int mouseX, int mouseY, MouseButtonEvent mouseEvent)
                  break;
              }
  
@@ -394,7 +407,7 @@ index 7de959d..3a3c2a7 100644
                          inputGetInput();
  
                          if (_game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
-@@ -2858,6 +2873,11 @@ int _gmouse_3d_move_to(int x, int y, MapElevation elevation, Rect* rect)
+@@ -2858,6 +2879,11 @@ int _gmouse_3d_move_to(int x, int y, MapElevation elevation, Rect* rect)
  // 0x44E42C gmouse_check_scrolling
  int gameMouseHandleScrolling(int x, int y, MouseCursorType cursor)
  {
@@ -406,7 +419,7 @@ index 7de959d..3a3c2a7 100644
      if (!_gmouse_scrolling_enabled) {
          return -1;
      }
-@@ -3000,4 +3020,9 @@ Object* gmouse_get_outlined_object()
+@@ -3000,4 +3026,9 @@ Object* gmouse_get_outlined_object()
      return gGameMouseHighlightedObject;
  }
  
@@ -539,7 +552,7 @@ index 48b4deb..bbfda26 100644
              continue;
          }
 diff --git a/src/inventory.cc b/src/inventory.cc
-index e047fec..6c85639 100644
+index e047fec..dd9c7fa 100644
 --- a/src/inventory.cc
 +++ b/src/inventory.cc
 @@ -1,5 +1,8 @@
@@ -606,7 +619,39 @@ index e047fec..6c85639 100644
          inputGetInput();
  
          if (inventoryWindowType == INVENTORY_WINDOW_TYPE_NORMAL) {
-@@ -5181,7 +5189,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+@@ -5054,7 +5062,30 @@ int inventoryOpenLooting(Object* looter, Object* target)
+     bool isCaughtStealing = false;
+     int stealingXp = 0;
+     int stealingXpBonus = 10;
+-    for (;;) {
++    const bool padWindow = padActive() && !(_gIsSteal && objectIsPartyMember(target));
++    if (padWindow) {
++        isCaughtStealing = padHostLoot(target, _gIsSteal != 0, [&](Object* from, Object* to, Object* item, int count, bool planting) {
++            _gStealCount += 1;
++            _gStealSize += itemGetSize(_stack[_curr_stack]);
++            int stealXpOverride = -1;
++            if (_gIsSteal && _inven_dude == gDude) {
++                SkillStealResult stealResult = skillsPerformStealing(_inven_dude, target, item, count, planting, &stealXpOverride);
++                if (stealResult == SkillStealResult::Caught) return 1;
++                if (stealResult == SkillStealResult::Fail) return 3;
++            }
++            if (itemMove(from, to, item, count) != 0) return 0;
++            if (!planting && FrmId(from).objectType() == OBJ_TYPE_CRITTER) {
++                if ((item->flags & OBJECT_IN_RIGHT_HAND) != OBJECT_NONE) {
++                    from->fid = FrmId(from, WeaponAnimation::None, from->rotation + 1).fid();
++                }
++                from->flags &= ~OBJECT_EQUIPPED;
++            }
++            stealingXp += stealXpOverride >= 0 ? stealXpOverride : stealingXpBonus;
++            stealingXpBonus += 10;
++            return 2;
++        });
++    }
++    while (!padWindow) {
+         if (_game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
+             break;
+         }
+@@ -5181,7 +5212,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
                  }
              } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
                  if (keyCode >= 1000 && keyCode < 1000 + gInventorySlotsCount) {
@@ -615,7 +660,7 @@ index e047fec..6c85639 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          int slotIndex = keyCode - 1000;
-@@ -5207,7 +5215,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+@@ -5207,7 +5238,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
                          keyCode = -1;
                      }
                  } else if (keyCode >= 2000 && keyCode < 2000 + gInventorySlotsCount) {
@@ -624,7 +669,7 @@ index e047fec..6c85639 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          int slotIndex = keyCode - 2000;
-@@ -5232,7 +5240,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+@@ -5232,7 +5263,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
                      }
                  } else if ((keyCode == PARTY_WEAPON_SLOT_KEY || keyCode == PARTY_ARMOR_SLOT_KEY)
                      && hasPartySlots()) {
@@ -633,7 +678,7 @@ index e047fec..6c85639 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          handlePartySlotPickup(keyCode == PARTY_WEAPON_SLOT_KEY ? InvenSlot::RightHand : InvenSlot::Armor);
-@@ -5864,6 +5872,11 @@ static void barterDisplayTables(int win, Object* leftTable, Object* rightTable,
+@@ -5864,6 +5895,11 @@ static void barterDisplayTables(int win, Object* leftTable, Object* rightTable,
  
  static bool _ctrl_pressed()
  {
@@ -645,7 +690,7 @@ index e047fec..6c85639 100644
      const Uint8* keyboardState = SDL_GetKeyboardState(nullptr);
      return keyboardState[SDL_SCANCODE_LCTRL] || keyboardState[SDL_SCANCODE_RCTRL];
  }
-@@ -6096,7 +6109,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -6096,7 +6132,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                  }
              } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
                  if (keyCode >= 1000 && keyCode <= 1000 + gInventorySlotsCount) {
@@ -654,7 +699,7 @@ index e047fec..6c85639 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          barterDisplayTables(win, playerTable, nullptr, -1);
                      } else {
-@@ -6115,7 +6128,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -6115,7 +6151,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                      keyCode = -1;
                  } else if (keyCode >= 2000 && keyCode <= 2000 + gInventorySlotsCount) {
                      // merchant inventory
@@ -663,7 +708,7 @@ index e047fec..6c85639 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          barterDisplayTables(win, nullptr, bartererTable, -1);
                      } else {
-@@ -6133,7 +6146,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -6133,7 +6169,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                      keyCode = -1;
                  } else if (keyCode >= 2300 && keyCode <= 2300 + gInventorySlotsCount) {
                      // player table (offer)
@@ -672,7 +717,7 @@ index e047fec..6c85639 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          barterDisplayTables(win, playerTable, nullptr, -1);
                      } else {
-@@ -6151,7 +6164,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -6151,7 +6187,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                      keyCode = -1;
                  } else if (keyCode >= 2400 && keyCode <= 2400 + gInventorySlotsCount) {
                      // merchant table (offer)
@@ -1063,6 +1108,108 @@ index b41c167..591861b 100644
      SDL_RenderPresent(gSdlRenderer);
      ++framesPresented;
  }
+diff --git a/src/tile.cc b/src/tile.cc
+index fa09f60..42094e3 100644
+--- a/src/tile.cc
++++ b/src/tile.cc
+@@ -229,6 +229,11 @@ static int _square_offy;
+ // 0x66BDF4 blit
+ static TileWindowRefreshProc* gTileWindowRefreshProc;
+ 
++// The pixels between the middle tile and the middle of the view.
++static int padShiftX = 0;
++static int padShiftY = 0;
++static bool padPanning = false;
++
+ // 0x66BDF8 tile_offy
+ static int _tile_offy;
+ 
+@@ -560,6 +565,9 @@ int tileSetCenter(int tile, int flags)
+ 
+     const bool edgeActive = mapEdgeIsEnabled();
+     const bool isScroll = flags == 0;
++    if (!padPanning && (flags & TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS) != 0) {
++        padShiftX = padShiftY = 0;
++    }
+ 
+     if (edgeActive && !isScroll) {
+         // Forced positioning (teleport, load): clamp to edge boundary.
+@@ -622,9 +630,9 @@ int tileSetCenter(int tile, int flags)
+     }
+ 
+     _tile_y = tile_y;
+-    _tile_offx = mapEdgeGetTileXAlignment() + (gTileWindowWidth - 32) / 2;
++    _tile_offx = mapEdgeGetTileXAlignment() + (gTileWindowWidth - 32) / 2 - padShiftX;
+     _tile_x = tile_x;
+-    _tile_offy = mapEdgeGetTileYAlignment() + (gTileWindowHeight - 16) / 2;
++    _tile_offy = mapEdgeGetTileYAlignment() + (gTileWindowHeight - 16) / 2 - padShiftY;
+ 
+     if (tile_x & 1) {
+         _tile_x -= 1;
+@@ -655,6 +663,63 @@ int tileSetCenter(int tile, int flags)
+     return 0;
+ }
+ 
++// The phone moves the view by single pixels. Moves on by whole steps of 32 and
++// 24 pixels as the player's own scrolling does, with the same limits, and
++// shifts what is drawn by the rest. Returns bits: 1 moved sideways, 2 moved up
++// or down.
++static int padNeighbour(int sx, int sy)
++{
++    int x, y;
++    tileToScreenXY(gCenterTile, &x, &y);
++    return tileFromScreenXY(x + 16 + sx * 32, y + 8 + sy * 24);
++}
++
++static bool padMayGo(int sx, int sy)
++{
++    static int kept[3][3], keptTile = -1, keptHero = -1, keptLevel = -1;
++    int hero = gDude != nullptr ? gDude->tile : -1;
++    if (keptTile != gCenterTile || keptHero != hero || keptLevel != static_cast<int>(gElevation)) {
++        keptTile = gCenterTile;
++        keptHero = hero;
++        keptLevel = static_cast<int>(gElevation);
++        memset(kept, 0, sizeof(kept));
++    }
++    int& known = kept[sx + 1][sy + 1];
++    if (known == 0) {
++        int old = gCenterTile, next = padNeighbour(sx, sy);
++        if (next != -1) tileSetCenter(next, 0);
++        known = gCenterTile != old ? 1 : 2;
++        if (known == 1) tileSetCenter(old, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
++    }
++    return known == 1;
++}
++
++int padPanTiles(int dx, int dy)
++{
++    int fromX = padShiftX, fromY = padShiftY, steps = 0;
++    int wantX = padShiftX + dx, wantY = padShiftY + dy;
++    padPanning = true;
++    for (int guard = 0; guard < 80; guard++) {
++        int sx = wantX > 0 ? 1 : wantX < 0 ? -1 : 0, sy = wantY > 0 ? 1 : wantY < 0 ? -1 : 0;
++        if (sx != 0 && !padMayGo(sx, 0)) wantX = sx = 0;
++        if (sy != 0 && !padMayGo(0, sy)) wantY = sy = 0;
++        bool goX = abs(wantX) > 16, goY = abs(wantY) > 12;
++        if (!goX && !goY) break;
++        int old = gCenterTile, next = goX ? padNeighbour(sx, 0) : padNeighbour(0, sy);
++        tileSetCenter(next, 0);
++        if (gCenterTile == old) break;
++        if (goX) wantX -= sx * 32;
++        else wantY -= sy * 24;
++        steps |= goX ? 1 : 2;
++    }
++    padShiftX = std::min(std::max(wantX, -16), 16);
++    padShiftY = std::min(std::max(wantY, -12), 12);
++    int moved = steps | (padShiftX != fromX ? 1 : 0) | (padShiftY != fromY ? 2 : 0);
++    if (moved != 0) tileSetCenter(gCenterTile, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS | TILE_SET_CENTER_REFRESH_WINDOW);
++    padPanning = false;
++    return moved;
++}
++
+ bool checkRectNeedsClear(const Rect* rect, bool hasVisArea, const Rect* visArea)
+ {
+     if (!hasVisArea) {
 diff --git a/src/win32.cc b/src/win32.cc
 index 36f0454..c6427cd 100644
 --- a/src/win32.cc

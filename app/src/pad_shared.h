@@ -178,12 +178,9 @@ PadHit padHostHit(int x, int y, int* outX, int* outY)
 
 bool padHostScroll(int dx, int dy)
 {
-    if (padHostScene() == kSceneWorld) {
-        if (dx != 0) padHostKey(dx < 0 ? SDL_SCANCODE_LEFT : SDL_SCANCODE_RIGHT);
-        if (dy != 0) padHostKey(dy < 0 ? SDL_SCANCODE_UP : SDL_SCANCODE_DOWN);
-        return true;
-    }
-    return PAD_SCROLL(dx, dy) == 0;
+    if (dx != 0) padHostKey(dx < 0 ? SDL_SCANCODE_LEFT : SDL_SCANCODE_RIGHT);
+    if (dy != 0) padHostKey(dy < 0 ? SDL_SCANCODE_UP : SDL_SCANCODE_DOWN);
+    return true;
 }
 
 void padHostKey(int scancode)
@@ -224,7 +221,9 @@ int padActionMenuNumbers(const int* items, int count, int objectType)
         if (items[i] == GAME_MOUSE_ACTION_MENU_ITEM_CANCEL) cancel = i;
         labels.push_back(name);
     }
-    int choice = padMenu(labels);
+    std::vector<PadRow> rows;
+    for (const std::string& label : labels) rows.push_back({ label, "", 0 });
+    int choice = padMenu(rows);
     return choice < 0 || choice >= count ? cancel : choice;
 }
 

@@ -59,7 +59,36 @@ void padBegin(SDL_Renderer* renderer, int width, int height); // before the pict
 void padEnd(SDL_Renderer* renderer); // draws the buttons
 void padRendererGone(); // its textures went with it
 PadPress padPress();
-int padMenu(const std::vector<std::string>& items); // big list, returns the choice, -1 for none
+struct PadRow {
+    std::string text, more; // more: at the right end
+    int title; // 0 something to choose; else a heading: 1 thing, 2 person, 3 enemy
+};
+int padMenu(const std::vector<PadRow>& rows); // big list, returns the choice, -1 for none
+// The loot window. The host shows two lists and is told what the player wants.
+struct PadThing {
+    int id = 0, fid = 0, count = 1, weight = 0, value = 0; // weight and value of one
+    int kind = 5; // 1 weapon, 2 ammo, 3 healing, 4 armor, 5 the rest
+    std::string name, amount, heavy, words;
+    bool container = false;
+    std::vector<std::pair<std::string, std::string>> facts;
+};
+struct PadLoot {
+    std::string title, mine;
+    std::vector<PadThing> side[2]; // there, and the player's own
+    int carried = 0, limit = 0, bodies = 0;
+    bool steal = false, near = false, inside = false;
+};
+struct PadLootWish {
+    enum What { kTake, kPut, kTakeAll, kClose, kNear, kBack, kOpenThere, kOpenMine } what = kClose;
+    int thing = -1, count = 0; // an id
+    std::vector<int> things;
+};
+void padLootShow(const PadLoot& loot);
+bool padLootWish(PadLootWish* wish);
+void padLootSay(const std::string& words);
+void padLootHide();
+void padShowNames(); // every name on the map, for some seconds
+void padWalkTo(int x, int y);
 bool padHidesCursor();
 void padCover(); // the main menu is up: its picture is kept for the list of games
 unsigned int padTicks(); // the clock: stands still while paused
@@ -80,9 +109,12 @@ PadScene padHostScene();
 PadHit padHostHit(int x, int y, int* outX, int* outY);
 // Finds what a finger on the map means and readies the game's pointer for it.
 // Returns false when nothing should happen.
-bool padHostAim(int x, int y, bool hold, int* outX, int* outY);
+bool padHostAim(int x, int y, int* outX, int* outY);
+void padHostWalkMode();
 void padHostAimDone();
-bool padHostScroll(int dx, int dy); // one step
+bool padHostScroll(int dx, int dy); // one step of the world map
+int padHostPan(int dx, int dy); // the map, in pixels; 1 moved sideways, 2 up or down
+void padHostHoldMenu(); // what a finger resting on the map can do; the engine calls it
 int padHostHero(int* x, int* y); // where the hero stands on the screen; the tile
 bool padHostAttackArmed();
 void padHostArmAttack(bool on);
@@ -100,6 +132,7 @@ struct PadTalk {
     std::vector<std::string> answers;
     int left, top, right, bottom; // the place of the two text windows
 };
+bool padHostPicture(int fid, int* width, int* height, std::vector<unsigned int>* pixels);
 bool padHostTalk(PadTalk* talk); // false: nobody talks, or something is in front
 
 } // namespace fallout

@@ -74,6 +74,14 @@ namespace {
     Uint32 downAt = 0;
     float scrollX, scrollY;
 
+    struct Spot {
+        float x, y;
+        Uint32 at;
+    };
+    std::deque<Spot> trail;
+    float glideX = 0, glideY = 0; // pixels in a second
+    Uint32 glideAt = 0;
+
     std::deque<Step> steps;
     Uint32 stepAt = 0;
     int stepReads = 0;
@@ -89,7 +97,7 @@ namespace {
     Uint32 tagsUntil = 0, tagsAt = 0;
     std::vector<PadTag> tags;
 
-    std::vector<std::string> menuItems;
+    std::vector<PadRow> menuItems;
     std::vector<SDL_FRect> menuRects;
     bool menuOpen = false;
     int menuChoice = -1, menuPushed = -1;
@@ -180,6 +188,12 @@ namespace {
         track = kIdle;
     }
 
+    // The loot window, pad_loot_ui.h.
+    bool lootOpen();
+    void lootDown(SDL_FingerID id, float x, float y);
+    void lootMove(SDL_FingerID id, float x, float y);
+    void lootUp(SDL_FingerID id, float x, float y);
+
     bool menuOfSaves = false, inFight = false;
 
     void pushKnob(int id)
@@ -232,7 +246,7 @@ namespace {
             break;
         case kEarlier:
             menuItems.clear();
-            for (size_t i = 0; i < menuSaves.size() && i < 8; i++) menuItems.push_back(menuSaves[i].place + ", " + duoAgo(menuSaves[i].when));
+            for (size_t i = 0; i < menuSaves.size() && i < 8; i++) menuItems.push_back({ menuSaves[i].place, duoAgo(menuSaves[i].when), 0 });
             menuRects.clear();
             menuChoice = menuPushed = -1;
             menuX = picture.x + picture.w;
@@ -265,10 +279,14 @@ namespace {
 
     void fingerDown(SDL_FingerID id, float x, float y)
     {
+        if (lootOpen()) {
+            lootDown(id, x, y);
+            return;
+        }
         if (menuOpen) {
             menuPushed = -1;
             for (size_t i = 0; i < menuRects.size(); i++) {
-                if (inside(menuRects[i], x, y)) menuPushed = static_cast<int>(i);
+                if (menuRects[i].w > 0 && inside(menuRects[i], x, y, 1.5f * unit)) menuPushed = static_cast<int>(i);
             }
             finger = id;
             track = kKnob;
@@ -307,6 +325,10 @@ namespace {
 
         finger = id;
         downAt = SDL_GetTicks();
+        // A finger on a sliding map only stops it.
+        bool stopped = hypotf(glideX, glideY) > 60;
+        glideX = glideY = 0;
+        trail.clear();
         if (inFight && padHostScene() == kSceneWait) {
             // Somebody else's turn: a resting finger makes it faster.
             track = kDone;
@@ -331,15 +353,24 @@ namespace {
             track = kPressing;
         } else {
             track = kWaiting;
+            if (stopped && hit == kHitMap) {
+                track = kScrolling;
+                scrollX = nowX;
+                scrollY = nowY;
+            }
         }
     }
 
     void fingerMove(SDL_FingerID id, float x, float y)
     {
+        if (lootOpen()) {
+            lootMove(id, x, y);
+            return;
+        }
         if (menuOpen) {
             menuPushed = -1;
             for (size_t i = 0; i < menuRects.size(); i++) {
-                if (inside(menuRects[i], x, y)) menuPushed = static_cast<int>(i);
+                if (menuRects[i].w > 0 && inside(menuRects[i], x, y, 1.5f * unit)) menuPushed = static_cast<int>(i);
             }
             return;
         }
@@ -382,6 +413,10 @@ namespace {
 
     void fingerUp(SDL_FingerID id, float x, float y)
     {
+        if (lootOpen()) {
+            lootUp(id, x, y);
+            return;
+        }
         if (menuOpen) {
             // Lifting the finger that opened the list must not choose.
             if (track == kKnob && id == finger) {
@@ -414,10 +449,24 @@ namespace {
             return;
         }
         if (id != finger) return;
+        if (track == kScrolling && hit == kHitMap && trail.size() > 1) {
+            float dt = (SDL_GetTicks() - trail.front().at) / 1000.0f;
+            if (dt > 0.01f && SDL_GetTicks() - trail.back().at < 60) {
+                glideX = (trail.front().x - nowX) / dt;
+                glideY = (trail.front().y - nowY) / dt;
+                float speed = hypotf(glideX, glideY);
+                if (speed < 60) glideX = glideY = 0;
+                if (speed > 2600) {
+                    glideX *= 2600 / speed;
+                    glideY *= 2600 / speed;
+                }
+                glideAt = SDL_GetTicks();
+            }
+        }
         if (track == kWaiting) {
             if (hit == kHitMap) {
                 int ax, ay;
-                if (padHostAim(static_cast<int>(downX), static_cast<int>(downY), false, &ax, &ay)) {
+                if (padHostAim(static_cast<int>(downX), static_cast<int>(downY), &ax, &ay)) {
                     aimPending = true;
                     click(ax, ay, kPressTap);
                 }
@@ -435,9 +484,44 @@ namespace {
         release();
     }
 
+    // The view of the map, by parts of pixels.
+    float restX = 0, restY = 0;
+
+    bool pan(float dx, float dy)
+    {
+        PadScene scene = padHostScene();
+        if (scene != kSceneMap && scene != kSceneTurn && scene != kSceneWait) return false;
+        restX += dx;
+        restY += dy;
+        int px = static_cast<int>(restX), py = static_cast<int>(restY);
+        if (px == 0 && py == 0) return true;
+        restX -= px;
+        restY -= py;
+        tagsAt = 0;
+        Uint64 begin = SDL_GetPerformanceCounter();
+        int moved = padHostPan(px, py);
+        if (getenv("PAD_LOG") != nullptr) printf("pad: pan %d,%d at %u moved %d in %.2f ms\n", px, py, SDL_GetTicks(), moved, (SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency());
+        return (px != 0 && (moved & 1) != 0) || (py != 0 && (moved & 2) != 0);
+    }
+
+    // A map let go of slides on and comes to rest.
+    void glide()
+    {
+        if (glideX == 0 && glideY == 0) return;
+        Uint32 now = SDL_GetTicks();
+        float dt = std::min(50u, now - glideAt) / 1000.0f;
+        glideAt = now;
+        float x = glideX * dt, y = glideY * dt, keep = expf(-dt / 0.3f);
+        glideX *= keep;
+        glideY *= keep;
+        if (hypotf(glideX, glideY) < 14 || !pan(x, y)) {
+            if (hypotf(x, y) >= 1 || hypotf(glideX, glideY) < 14) glideX = glideY = 0;
+        }
+    }
+
     // The view goes along when the hero walks toward the edge, and to the hero
     // when a turn in a fight begins.
-    int heroTile = -1, followX = -1, followY = -1;
+    int heroTile = -1;
     bool following = false, wasWaiting = false;
     Uint32 followAt = 0;
 
@@ -445,6 +529,7 @@ namespace {
     {
         PadScene scene = padHostScene();
         bool begins = scene == kSceneTurn && wasWaiting;
+        if (glideX != 0 || glideY != 0) return;
         wasWaiting = scene == kSceneWait && inFight;
         if ((scene != kSceneMap && scene != kSceneTurn) || (track != kIdle && track != kDone) || !steps.empty()) {
             following = false;
@@ -458,22 +543,22 @@ namespace {
         bool far = x < viewW / 5 || x > viewW * 4 / 5 || y < 90 || y > 290;
         if (far && (walks || begins)) {
             following = true;
-            followX = followY = -9999;
+            followAt = SDL_GetTicks();
         }
-        if (!following || SDL_GetTicks() - followAt < 33) return;
+        if (!following) return;
+        float dt = std::min(50u, SDL_GetTicks() - followAt) / 1000.0f;
         followAt = SDL_GetTicks();
-        int dx = x - viewW / 2, dy = y - 180;
+        float dx = static_cast<float>(x - viewW / 2), dy = static_cast<float>(y - 180);
         // The map ends here, or the hero is in the middle.
-        dx = dx > 40 ? 1 : dx < -40 ? -1 : 0;
-        dy = dy > 30 ? 1 : dy < -30 ? -1 : 0;
-        if ((dx == 0 && dy == 0) || (x == followX && y == followY)) {
+        // Quick from far away, gentle at the end.
+        float far2 = hypotf(dx, dy), step = std::min(std::max(far2 * 4, 90.0f), 900.0f) * dt;
+        if (far2 < 6) {
             following = false;
             return;
         }
-        followX = x;
-        followY = y;
-        if (dx != 0) padHostScroll(dx, 0);
-        if (dy != 0) padHostScroll(0, dy);
+        dx *= std::min(1.0f, step / far2);
+        dy *= std::min(1.0f, step / far2);
+        if (!pan(dx, dy) && hypotf(dx, dy) >= 1) following = false;
     }
 
     // Holding still, and scrolling, happen without new events.
@@ -619,12 +704,16 @@ namespace {
             control.usedAt = now;
             control.scrollX += control.rx * 700 * dt;
             control.scrollY += control.ry * 700 * dt;
+            if (padHostScene() != kSceneWorld) {
+                pan(control.scrollX, control.scrollY);
+                control.scrollX = control.scrollY = 0;
+            }
             for (int guard = 0; guard < 6; guard++) {
                 int dx = control.scrollX >= kStepX ? 1 : control.scrollX <= -kStepX ? -1 : 0;
                 int dy = control.scrollY >= kStepY ? 1 : control.scrollY <= -kStepY ? -1 : 0;
                 if (dx == 0 && dy == 0) break;
                 PadScene scene = padHostScene();
-                if (scene == kSceneMap || scene == kSceneTurn || scene == kSceneWorld) padHostScroll(dx, dy);
+                if (scene == kSceneWorld) padHostScroll(dx, dy);
                 control.scrollX -= dx * kStepX;
                 control.scrollY -= dy * kStepY;
             }
@@ -656,16 +745,14 @@ namespace {
         rushing = track == kDone && padHostScene() == kSceneWait && inFight && SDL_GetTicks() - downAt > 250;
         if (track == kWaiting && SDL_GetTicks() - downAt >= kHoldMs) {
             if (hit == kHitMap) {
-                int ax, ay;
+                // The engine answers with padHostHoldMenu().
+                int ax = static_cast<int>(downX), ay = static_cast<int>(downY);
                 track = kDone;
-                if (padHostAim(static_cast<int>(downX), static_cast<int>(downY), true, &ax, &ay)) {
-                    padPhoneBump(1);
-                    aimPending = true;
-                    press = kPressHold;
-                    queue(ax, ay, 0, 25);
-                    queue(ax, ay, 1, 600);
-                    queue(ax, ay, 0, 25, true);
-                }
+                padPhoneBump(1);
+                press = kPressHold;
+                queue(ax, ay, 0, 25);
+                queue(ax, ay, 1, 600);
+                queue(ax, ay, 0, 25, true);
             } else if (hit == kHitWeapon) {
                 padPhoneBump(1);
                 track = kDone;
@@ -676,7 +763,16 @@ namespace {
                 click(snapX, snapY, kPressHold);
             }
         }
-        if (track == kScrolling) {
+        if (track == kScrolling && hit == kHitMap) {
+            pan(scrollX - nowX, scrollY - nowY);
+            scrollX = nowX;
+            scrollY = nowY;
+            // How fast the finger is, for the glide after it.
+            trail.push_back({ nowX, nowY, SDL_GetTicks() });
+            while (trail.size() > 2 && SDL_GetTicks() - trail.front().at > 110) trail.pop_front();
+        }
+        glide();
+        if (track == kScrolling && hit == kHitWorld) {
             for (int guard = 0; guard < 12; guard++) {
                 int dx = nowX - scrollX >= kStepX ? -1 : nowX - scrollX <= -kStepX ? 1 : 0;
                 int dy = nowY - scrollY >= kStepY ? -1 : nowY - scrollY <= -kStepY ? 1 : 0;
@@ -978,25 +1074,51 @@ namespace {
     {
         menuRects.clear();
         if (!menuOpen) return;
-        float gap = 4 * unit, h = std::min(40 * unit, (picture.h - 30 * unit) / std::max<size_t>(menuItems.size(), 1) - gap), w = 128 * unit;
-        for (const std::string& item : menuItems) w = std::max(w, textWidth(item.c_str(), 21 * unit) + 20 * unit);
-        float total = menuItems.size() * (h + gap) - gap;
+        bool titles = false;
+        float shares = 0, w = 128 * unit;
+        for (const PadRow& row : menuItems) shares += row.title != 0 ? 0.72f : 1.0f;
+        for (const PadRow& row : menuItems) titles = titles || row.title != 0;
+        float gap = 3 * unit, h = std::min((titles ? 35 : 40) * unit, (picture.h - 20 * unit - gap * menuItems.size()) / std::max(shares, 1.0f));
+        float th = std::min(21 * unit, h * 0.68f);
+        for (const PadRow& row : menuItems) {
+            float wide = textWidth(row.text.c_str(), row.title != 0 ? th * 0.9f : th) + 24 * unit;
+            if (!row.more.empty()) wide += textWidth(row.more.c_str(), th * 0.86f) + 20 * unit;
+            w = std::max(w, std::min(wide, picture.w * 0.6f));
+        }
+        float total = shares * h + gap * menuItems.size() - gap;
         float x = menuX + 26 * unit;
         if (x + w > picture.x + picture.w - 6 * unit) x = menuX - 26 * unit - w;
         x = std::max(x, picture.x + 6 * unit);
-        float y = std::min(std::max(menuY - h / 2, picture.y + 6 * unit), picture.y + picture.h - total - 6 * unit);
-        SDL_FRect all = { x - 5 * unit, y - 5 * unit, w + 10 * unit, total + 10 * unit };
-        box(r, kIconDisc, all, 10 * unit, { 10, 10, 7, 215 });
+        float y = std::min(std::max(menuY - h, picture.y + 8 * unit), picture.y + picture.h - total - 8 * unit);
+        SDL_FRect all = { x - 6 * unit, y - 6 * unit, w + 12 * unit, total + 12 * unit };
+        box(r, kIconDisc, all, 10 * unit, { 10, 10, 7, 228 });
+        box(r, kIconRing, all, 10 * unit, kEdge);
         for (size_t i = 0; i < menuItems.size(); i++) {
-            SDL_FRect b = { x, y + i * (h + gap), w, h };
-            menuRects.push_back(b);
+            const PadRow& row = menuItems[i];
+            SDL_FRect b = { x, y, w, row.title != 0 ? h * 0.72f : h };
+            y += b.h + gap;
+            menuRects.push_back(row.title != 0 ? SDL_FRect { 0, 0, 0, 0 } : b);
+            if (row.title != 0) {
+                SDL_Color ink = row.title == 3 ? SDL_Color { 255, 128, 100, 255 } : row.title == 2 ? SDL_Color { 150, 230, 140, 255 } : SDL_Color { 236, 230, 212, 255 };
+                float size = th * 0.9f, wide = textWidth(row.text.c_str(), size);
+                if (wide > w - 8 * unit) size *= (w - 8 * unit) / wide;
+                text(r, row.text.c_str(), b.x + 4 * unit, b.y + (b.h - size) / 2, size, ink);
+                continue;
+            }
             bool down = menuPushed == static_cast<int>(i);
-            box(r, kIconDisc, b, 8 * unit, down ? SDL_Color { 214, 150, 48, 255 } : SDL_Color { 44, 40, 26, 255 });
-            box(r, kIconRing, b, 8 * unit, kEdge);
-            float th = 21 * unit;
-            text(r, menuItems[i].c_str(), b.x + (w - textWidth(menuItems[i].c_str(), th)) / 2, b.y + (h - th) / 2, th, down ? SDL_Color { 24, 18, 6, 255 } : kInk);
+            SDL_Color ink = down ? SDL_Color { 24, 18, 6, 255 } : kInk;
+            box(r, kIconDisc, b, 7 * unit, down ? SDL_Color { 214, 150, 48, 255 } : SDL_Color { 48, 44, 29, 255 });
+            float left = titles ? b.x + 12 * unit : b.x + (w - textWidth(row.text.c_str(), th)) / 2;
+            if (!row.more.empty()) {
+                float small = th * 0.86f;
+                left = b.x + 12 * unit;
+                text(r, row.more.c_str(), b.x + w - 12 * unit - textWidth(row.more.c_str(), small), b.y + (b.h - small) / 2, small, down ? ink : SDL_Color { 236, 230, 212, 255 });
+            }
+            text(r, row.text.c_str(), left, b.y + (b.h - th) / 2, th, ink);
         }
     }
+
+#include "pad_loot_ui.h"
 
     // --- Test script: fingers from a file (PAD_SCRIPT), for play-testing.
 
@@ -1106,7 +1228,7 @@ namespace {
                 }
             } else {
                 for (size_t i = 0; i < menuRects.size() && i < menuItems.size(); i++) {
-                    if (!found && menuItems[i] == arg) push(menuRects[i]);
+                    if (!found && menuItems[i].title == 0 && menuItems[i].text == arg) push(menuRects[i]);
                 }
             }
             if (!found) printf("pad: no %s \"%s\"\n", word, arg);
@@ -1436,6 +1558,7 @@ void padRendererGone()
     atlasOwner = nullptr;
     filmTexture = nullptr;
     filmOwner = nullptr;
+    lootPictures.clear();
 }
 
 static void drawFilm(SDL_Renderer* renderer)
@@ -1489,6 +1612,13 @@ void padEnd(SDL_Renderer* renderer)
     makeAtlas(renderer);
     if (filmOn && filmW > 0) {
         drawFilm(renderer);
+        runScript(renderer);
+        standStill(renderer);
+        return;
+    }
+    if (lv.open) {
+        drawLoot(renderer);
+        drawPointer(renderer);
         runScript(renderer);
         standStill(renderer);
         return;
@@ -1637,7 +1767,56 @@ static void standStill(SDL_Renderer* renderer)
     pausedMs += SDL_GetTicks() - start;
 }
 
-int padMenu(const std::vector<std::string>& items)
+void padLootShow(const PadLoot& loot)
+{
+    if (!lv.open) {
+        // A new one; the order chosen last stays.
+        int sort = lv.sort;
+        lv = LootView();
+        lv.sort = sort;
+        lv.open = true;
+        if (track != kIdle) track = kDone;
+        steps.clear();
+        running = finished = false;
+        mouseButtons = 0;
+        press = kPressNone;
+    }
+    lv.loot = loot;
+    lootArrange();
+}
+
+bool padLootWish(PadLootWish* wish)
+{
+    if (lv.wishes.empty()) return false;
+    *wish = lv.wishes.front();
+    lv.wishes.erase(lv.wishes.begin());
+    return true;
+}
+
+void padLootSay(const std::string& words)
+{
+    lv.words = words;
+    lv.wordsUntil = SDL_GetTicks() + 3500;
+}
+
+void padLootHide()
+{
+    lv.open = false;
+}
+
+void padShowNames()
+{
+    tagsUntil = SDL_GetTicks() + 7000;
+    tagsAt = 0;
+}
+
+void padWalkTo(int x, int y)
+{
+    padHostWalkMode();
+    click(x, y, kPressTap);
+}
+
+int padMenu(const std::vector<PadRow>& items)
 {
     // The finger may still be down from the hold; it doesn't choose.
     steps.clear();

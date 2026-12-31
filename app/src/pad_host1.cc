@@ -3,7 +3,12 @@
 #include <stdio.h>
 
 #include <algorithm>
+#include <functional>
 
+#include "game/art.h"
+#include "game/gsound.h"
+#include "plib/color/color.h"
+#include "game/actions.h"
 #include "game/combat.h"
 #include "game/combat_defs.h"
 #include "game/critter.h"
@@ -17,6 +22,10 @@
 #include "game/object.h"
 #include "game/protinst.h"
 #include "game/proto.h"
+#include "game/scripts.h"
+#include "game/skill.h"
+#include "game/stat.h"
+#include "game/tile.h"
 #include "game/worldmap.h"
 #include "plib/gnw/button.h"
 #include "plib/gnw/gnw.h"
@@ -119,7 +128,7 @@ void padHostCancelPointer()
     gmouse_3d_set_mode(GAME_MOUSE_MODE_MOVE);
 }
 
-bool padHostAim(int x, int y, bool hold, int* outX, int* outY)
+bool padHostAim(int x, int y, int* outX, int* outY)
 {
     auto any = [] { return object_under_mouse(-1, true, map_elevation); };
     if (special()) {
@@ -129,15 +138,7 @@ bool padHostAim(int x, int y, bool hold, int* outX, int* outY)
         }
         return true;
     }
-    if (!hold && weaponReady()) armed = true;
-    if (hold) {
-        if (!searchAround(x, y, 14, [&] { Object* o = any(); return useful(o) || o == obj_dude; }, outX, outY)
-            && !searchAround(x, y, 0, [&] { return any() != nullptr; }, outX, outY)) {
-            return false;
-        }
-        gmouse_3d_set_mode(GAME_MOUSE_MODE_ARROW);
-        return true;
-    }
+    if (weaponReady()) armed = true;
     auto foe = [] { Object* o = object_under_mouse(OBJ_TYPE_CRITTER, false, map_elevation); return o != nullptr && alive(o) && (armed || (isInCombat() && fighting(o))); };
     if (armed || isInCombat()) {
         if (searchAround(x, y, 16, foe, outX, outY)) {
@@ -246,3 +247,279 @@ void padHostPump()
 }
 
 } // namespace fallout
+
+// Holding a finger on the map.
+namespace fallout {
+int padPanTiles(int dx, int dy);
+}
+
+namespace fallout {
+namespace hold {
+    enum Do { kNothing, kTalk, kLoot, kTake, kUse, kLook, kSkill, kPush, kItem, kAttack, kTurn, kSneak, kWalk, kNames, kOther };
+    struct Facts {
+        std::string name;
+        bool person = false, hero = false, enemy = false, talk = false, loot = false, take = false, container = false, door = false, locked = false, hurt = false, steal = false, trade = false, push = false, skills = false, items = true, sneaking = false;
+        const char* use = nullptr;
+    };
+}
+}
+
+namespace fallout {
+
+namespace {
+
+    int skillOf(int skill) { return skill_level(obj_dude, skill); }
+    bool hitChance(Object* o, int* chance) { return combat_to_hit(o, chance); }
+    Object* objectHere() { return object_under_mouse(-1, true, map_elevation); }
+    void pointerAt(int* x, int* y) { mouse_get_position(x, y); }
+    void clockStops(bool on) {
+        if (on) map_disable_bk_processes();
+        else map_enable_bk_processes();
+    }
+
+    std::vector<Object*> smallThings(int x, int y, int reach)
+    {
+        std::vector<Object*> list;
+        for (Object* o = obj_find_first_at(map_elevation); o != nullptr; o = obj_find_next_at()) {
+            int type = FID_TYPE(o->fid);
+            if (!shown(o) || (type != OBJ_TYPE_ITEM && type != OBJ_TYPE_CRITTER)) continue;
+            Rect r;
+            obj_bound(o, &r);
+            if (x >= r.ulx - reach && x <= r.lrx + reach && y >= r.uly - reach && y <= r.lry + reach) list.push_back(o);
+        }
+        return list;
+    }
+
+    hold::Facts factsOf(Object* o)
+    {
+        hold::Facts f;
+        char* name = object_name(o);
+        if (name != nullptr) f.name = name;
+        int type = FID_TYPE(o->fid);
+        Script* script = nullptr;
+        f.skills = o->sid != -1 && scr_ptr(o->sid, &script) != -1 && script->procs[SCRIPT_PROC_USE_SKILL_ON] > 0;
+        if (type == OBJ_TYPE_CRITTER) {
+            f.hero = o == obj_dude;
+            f.person = alive(o);
+            f.hurt = alive(o) && critter_get_hits(o) < stat_level(o, STAT_MAXIMUM_HIT_POINTS);
+            if (f.hero) {
+                f.name = critter_name(o);
+                f.sneaking = is_pc_flag(PC_FLAG_SNEAKING);
+                return f;
+            }
+            Proto* proto;
+            bool closed = proto_ptr(o->pid, &proto) != -1 && (proto->critter.data.flags & CRITTER_NO_STEAL) != 0;
+            f.enemy = isInCombat() && fighting(o);
+            f.talk = alive(o) && obj_action_can_talk_to(o) && script != nullptr && script->procs[SCRIPT_PROC_TALK] > 0;
+            f.loot = !alive(o) && !closed;
+            f.steal = alive(o) && !closed;
+            if (!alive(o)) f.name += " (dead)";
+        } else if (type == OBJ_TYPE_ITEM) {
+            f.container = item_get_type(o) == ITEM_TYPE_CONTAINER;
+            f.take = !f.container;
+            f.items = f.container;
+            if (f.container) f.use = "Open";
+            f.locked = f.container && obj_is_locked(o);
+        } else if (type == OBJ_TYPE_SCENERY) {
+            Proto* proto;
+            if (proto_action_can_use(o->pid) && proto_ptr(o->pid, &proto) != -1) {
+                f.door = proto->scenery.type == SCENERY_TYPE_DOOR;
+                f.locked = f.door && obj_is_locked(o);
+                switch (proto->scenery.type) {
+                case SCENERY_TYPE_DOOR: f.use = obj_is_open(o) ? "Close" : "Open"; break;
+                case SCENERY_TYPE_STAIRS: f.use = "Take the stairs"; break;
+                case SCENERY_TYPE_ELEVATOR: f.use = "Use the elevator"; break;
+                case SCENERY_TYPE_LADDER_UP: f.use = "Climb up"; break;
+                case SCENERY_TYPE_LADDER_DOWN: f.use = "Climb down"; break;
+                default: f.use = "Use";
+                }
+            }
+        } else {
+            f.items = type == OBJ_TYPE_WALL && proto_action_can_use(o->pid);
+        }
+        return f;
+    }
+
+    void doIt(hold::Do what, Object* o, int skill)
+    {
+        Rect r;
+        switch (what) {
+        case hold::kTalk: action_talk_to(obj_dude, o); break;
+        case hold::kLoot: action_loot_container(obj_dude, o); break;
+        case hold::kTake: action_get_an_object(obj_dude, o); break;
+        case hold::kUse: action_use_an_object(obj_dude, o); break;
+        case hold::kLook: if (obj_examine(obj_dude, o) == -1) obj_look_at(obj_dude, o); break;
+        case hold::kSkill: action_use_skill_on(obj_dude, o, skill); break;
+        case hold::kItem: use_inventory_on(o); break;
+        case hold::kAttack: combat_attack_this(o); break;
+        case hold::kSneak: action_skill_use(SKILL_SNEAK); break;
+        case hold::kTurn: if (obj_inc_rotation(o, &r) == 0) tile_refresh_rect(&r, o->elevation); break;
+        default: break;
+        }
+    }
+
+} // namespace
+
+int padHostPan(int dx, int dy)
+{
+    gmouse_3d_off();
+    return padPanTiles(dx, dy);
+}
+
+void padHostWalkMode() { gmouse_3d_set_mode(GAME_MOUSE_MODE_MOVE); }
+
+} // namespace fallout
+
+#define PAD_HERO obj_dude
+#define PAD_QUIT (game_user_wants_to_quit != 0)
+
+namespace fallout {
+
+namespace {
+
+    std::string pounds(int each, int count)
+    {
+        return each == 0 ? std::string("no weight") : std::to_string(each * count) + (each * count == 1 ? " lb" : " lbs");
+    }
+
+    bool typeIs(Object* o, int type) { return FID_TYPE(o->fid) == type; }
+    std::string thingName(Object* o)
+    {
+        char* name = object_name(o);
+        return name != nullptr ? name : "";
+    }
+    bool isSecret(Object*) { return false; }
+    int weightOf(Object* o) { return item_weight(o); }
+    int countOf(Object* owner, Object* o)
+    {
+        Inventory* bag = &(owner->data.inventory);
+        for (int i = 0; i < bag->length; i++) {
+            if (bag->items[i].item == o) return bag->items[i].quantity;
+        }
+        return 0;
+    }
+    int heroWeight() { return item_total_weight(obj_dude); }
+    int heroLimit() { return stat_level(obj_dude, STAT_CARRY_WEIGHT); }
+    void playSound(const char* name)
+    {
+        char file[16];
+        snprintf(file, sizeof(file), "%s", name);
+        gsound_play_sfx_file(file);
+    }
+
+    std::vector<Object*> allBodies()
+    {
+        std::vector<Object*> list;
+        for (Object* o = obj_find_first_at(map_elevation); o != nullptr; o = obj_find_next_at()) {
+            if (!shown(o) || FID_TYPE(o->fid) != OBJ_TYPE_CRITTER || o == obj_dude || alive(o) || o->data.inventory.length == 0) continue;
+            Proto* proto;
+            if (proto_ptr(o->pid, &proto) != -1 && (proto->critter.data.flags & CRITTER_NO_STEAL) != 0) continue;
+            list.push_back(o);
+        }
+        return list;
+    }
+
+    int farFrom(Object* o) { return obj_dist(obj_dude, o); }
+
+    bool canReach(Object* o)
+    {
+        int far = obj_dist(obj_dude, o);
+        return far <= 14 && (far <= 1 || make_path(obj_dude, obj_dude->tile, o->tile, nullptr, 0) > 0);
+    }
+
+    bool mayTouch(Object* o)
+    {
+        int sid = -1;
+        if (obj_sid(o, &sid) == -1) return true;
+        scr_set_objs(sid, obj_dude, nullptr);
+        exec_script_proc(sid, SCRIPT_PROC_PICKUP);
+        Script* script;
+        return scr_ptr(sid, &script) == -1 || !script->scriptOverrides;
+    }
+
+    PadThing thingOf(Object* o, int count)
+    {
+        PadThing t;
+        t.fid = item_inv_fid(o);
+        t.count = count;
+        t.weight = item_weight(o);
+        t.value = item_cost(o);
+        t.name = item_name(o);
+        t.heavy = pounds(t.weight, count);
+        if (count > 1) t.amount = "x" + std::to_string(count);
+        char* words = item_description(o);
+        if (words != nullptr) t.words = words;
+        Proto* proto;
+        if (proto_ptr(o->pid, &proto) == -1) return t;
+        auto add = [&](const char* what, const std::string& value) { t.facts.push_back({ what, value }); };
+        switch (item_get_type(o)) {
+        case ITEM_TYPE_WEAPON: {
+            t.kind = 1;
+            int least = 0, most = 0;
+            item_w_damage_min_max(o, &least, &most);
+            add("Damage", std::to_string(least) + " to " + std::to_string(most));
+            add("Range", std::to_string(proto->item.data.weapon.maxRange1) + (proto->item.data.weapon.maxRange1 == 1 ? " step" : " steps"));
+            add("One attack", std::to_string(item_w_primary_mp_cost(o)) + " AP");
+            int need = item_w_min_st(o);
+            if (need > 1) add("Strength", std::to_string(need) + " needed, you have " + std::to_string(stat_level(obj_dude, STAT_STRENGTH)));
+            if (item_w_max_ammo(o) > 0) {
+                add("Loaded", std::to_string(item_w_curr_ammo(o)) + " of " + std::to_string(item_w_max_ammo(o)));
+                char* ammo = item_w_ammo_pid(o) != -1 ? proto_name(item_w_ammo_pid(o)) : nullptr;
+                if (ammo != nullptr) add("Ammo", ammo);
+            }
+            break;
+        }
+        case ITEM_TYPE_AMMO:
+            t.kind = 2;
+            t.amount = std::to_string((count - 1) * item_w_max_ammo(o) + item_w_curr_ammo(o)) + " shots";
+            add("Boxes", std::to_string(count));
+            add("Shots", std::to_string((count - 1) * item_w_max_ammo(o) + item_w_curr_ammo(o)));
+            break;
+        case ITEM_TYPE_DRUG:
+            t.kind = 3;
+            break;
+        case ITEM_TYPE_ARMOR:
+            t.kind = 4;
+            add("Armor class", std::to_string(item_ar_ac(o)));
+            add("Normal", std::to_string(item_ar_dt(o, DAMAGE_TYPE_NORMAL)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_NORMAL)) + "% less");
+            add("Laser", std::to_string(item_ar_dt(o, DAMAGE_TYPE_LASER)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_LASER)) + "% less");
+            add("Fire", std::to_string(item_ar_dt(o, DAMAGE_TYPE_FIRE)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_FIRE)) + "% less");
+            add("Plasma", std::to_string(item_ar_dt(o, DAMAGE_TYPE_PLASMA)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_PLASMA)) + "% less");
+            break;
+        case ITEM_TYPE_CONTAINER:
+            t.container = true;
+            add("Inside", std::to_string(o->data.inventory.length) + (o->data.inventory.length == 1 ? " thing" : " things"));
+            break;
+        case ITEM_TYPE_MISC:
+            if (o->pid == PROTO_ID_FIRST_AID_KIT || o->pid == PROTO_ID_DOCTORS_BAG) t.kind = 3;
+            if (item_m_uses_charges(o)) add("Charges", std::to_string(item_m_curr_charges(o)) + " of " + std::to_string(item_m_max_charges(o)));
+            break;
+        }
+        add("Value", "$" + std::to_string(t.value) + (count > 1 ? " each" : ""));
+        add("Weight", pounds(t.weight, 1) + (count > 1 && t.weight > 0 ? " each" : ""));
+        return t;
+    }
+
+} // namespace
+
+bool padHostPicture(int fid, int* width, int* height, std::vector<unsigned int>* pixels)
+{
+    CacheEntry* handle;
+    Art* art = art_ptr_lock(fid, &handle);
+    if (art == nullptr) return false;
+    *width = art_frame_width(art, 0, 0);
+    *height = art_frame_length(art, 0, 0);
+    unsigned char* data = art_frame_data(art, 0, 0);
+    pixels->resize(static_cast<size_t>(*width) * *height);
+    for (size_t i = 0; i < pixels->size(); i++) {
+        const unsigned char* c = cmap + data[i] * 3;
+        (*pixels)[i] = data[i] == 0 ? 0 : 0xFF000000u | c[0] << 18 | c[1] << 10 | c[2] << 2;
+    }
+    art_ptr_unlock(handle);
+    return true;
+}
+
+} // namespace fallout
+
+#include "pad_loot.h"
+#include "pad_hold.h"
