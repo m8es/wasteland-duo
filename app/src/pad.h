@@ -132,6 +132,7 @@ struct PadTalk {
     std::vector<std::string> answers;
     int left, top, right, bottom; // the place of the two text windows
 };
+void padHostTest(const char* what, int a, int b); // sets a scene for a test script
 bool padHostPicture(int fid, int* width, int* height, std::vector<unsigned int>* pixels);
 bool padHostTalk(PadTalk* talk); // false: nobody talks, or something is in front
 

@@ -502,6 +502,48 @@ namespace {
 
 } // namespace
 
+// place <pid> <direction>: a thing or person two steps away; hurt <points>;
+// give <pid> <how many>; bodies <how many>: the nearest people drop dead beside
+// the hero, with things on them.
+void padHostTest(const char* what, int a, int b)
+{
+    auto give = [](Object* to, int pid, int count) {
+        Object* o = nullptr;
+        if (obj_pid_new(&o, pid) != -1 && o != nullptr) {
+            obj_disconnect(o, nullptr);
+            item_add_force(to, o, count);
+        }
+    };
+    if (what[0] == 'g') {
+        give(obj_dude, a, b);
+        return;
+    }
+    if (what[0] == 'h') {
+        critter_adjust_hits(obj_dude, -a);
+        return;
+    }
+    if (what[0] == 'p') {
+        Object* o = nullptr;
+        if (obj_pid_new(&o, a) == -1 || o == nullptr) return;
+        obj_move_to_tile(o, tile_num_in_direction(obj_dude->tile, b % 10, 2), map_elevation, nullptr);
+        obj_turn_on(o, nullptr);
+        for (int n = 0; n < 3; n++) give(o, n == 0 ? 40 : n == 1 ? 8 : 41, 4);
+        if (b >= 10) obj_lock(o);
+        printf("pad: placed %s\n", object_name(o));
+        return;
+    }
+    std::vector<Object*> list;
+    for (Object* o = obj_find_first_at(map_elevation); o != nullptr; o = obj_find_next_at()) {
+        if (alive(o) && o != obj_dude) list.push_back(o);
+    }
+    static const int things[][4] = { { 8, 30, 40, 41 }, { 7, 29, 47, 53 }, { 4, 1, 49, 100 }, { 9, 31, 2, 40 } };
+    for (int i = 0; i < a && i < static_cast<int>(list.size()); i++) {
+        obj_move_to_tile(list[i], tile_num_in_direction(obj_dude->tile, i % 6, 2 + i / 6), map_elevation, nullptr);
+        for (int n = 0; n < 4; n++) give(list[i], things[i % 4][n], n == 1 || n == 3 ? 5 : 1);
+        critter_kill(list[i], -1, true);
+    }
+}
+
 bool padHostPicture(int fid, int* width, int* height, std::vector<unsigned int>* pixels)
 {
     CacheEntry* handle;

@@ -9,6 +9,7 @@
 #include "color.h"
 #include "game_sound.h"
 #include "actions.h"
+#include "animation.h"
 #include "combat.h"
 #include "combat_defs.h"
 #include "critter.h"
@@ -458,7 +459,7 @@ namespace {
             if (need > 1) add("Strength", std::to_string(need) + " needed, you have " + std::to_string(critterGetStat(gDude, STAT_STRENGTH)));
             if (ammoGetCapacity(o) > 0) {
                 add("Loaded", std::to_string(ammoGetQuantity(o)) + " of " + std::to_string(ammoGetCapacity(o)));
-                char* ammo = weaponGetAmmoTypeProtoId(o) != -1 ? protoGetName(weaponGetAmmoTypeProtoId(o)) : nullptr;
+                char* ammo = static_cast<bool>(ammoGetCapacity(o)) && protoGetName(weaponGetAmmoTypeProtoId(o)) != nullptr ? protoGetName(weaponGetAmmoTypeProtoId(o)) : nullptr;
                 if (ammo != nullptr) add("Ammo", ammo);
             }
             break;
@@ -485,7 +486,7 @@ namespace {
             add("Inside", std::to_string(o->data.inventory.length) + (o->data.inventory.length == 1 ? " thing" : " things"));
             break;
         case ITEM_TYPE_MISC:
-            if (itemIsHealing(ProtoId(o))) t.kind = 3;
+            if (itemIsHealing(ProtoId(o)) || o->pid == 47 || o->pid == 91) t.kind = 3;
             if (miscItemUsesCharges(o)) add("Charges", std::to_string(miscItemGetCharges(o)) + " of " + std::to_string(miscItemGetMaxCharges(o)));
             break;
         default:
@@ -497,6 +498,48 @@ namespace {
     }
 
 } // namespace
+
+// place <pid> <direction>: a thing or person two steps away; hurt <points>;
+// give <pid> <how many>; bodies <how many>: the nearest people drop dead beside
+// the hero, with things on them.
+void padHostTest(const char* what, int a, int b)
+{
+    auto give = [](Object* to, int pid, int count) {
+        Object* o = nullptr;
+        if (objectCreateWithProtoId(&o, ProtoId(pid)) != -1 && o != nullptr) {
+            _obj_disconnect(o, nullptr);
+            itemAdd(to, o, count);
+        }
+    };
+    if (what[0] == 'g') {
+        give(gDude, a, b);
+        return;
+    }
+    if (what[0] == 'h') {
+        critterAdjustHitPoints(gDude, -a);
+        return;
+    }
+    if (what[0] == 'p') {
+        Object* o = nullptr;
+        if (objectCreateWithProtoId(&o, ProtoId(a)) == -1 || o == nullptr) return;
+        objectSetLocation(o, tileGetTileInDirection(gDude->tile, static_cast<Rotation>(b % 10), 2), gElevation, nullptr);
+        objectShow(o, nullptr);
+        for (int n = 0; n < 3; n++) give(o, n == 0 ? 40 : n == 1 ? 8 : 41, 4);
+        if (b >= 10) objectLock(o);
+        printf("pad: placed %s\n", objectGetName(o));
+        return;
+    }
+    std::vector<Object*> list;
+    for (Object* o = objectFindFirstAtElevation(gElevation); o != nullptr; o = objectFindNextAtElevation()) {
+        if (alive(o) && o != gDude) list.push_back(o);
+    }
+    static const int things[][4] = { { 8, 30, 40, 41 }, { 7, 29, 47, 53 }, { 4, 1, 49, 100 }, { 9, 31, 2, 40 } };
+    for (int i = 0; i < a && i < static_cast<int>(list.size()); i++) {
+        objectSetLocation(list[i], tileGetTileInDirection(gDude->tile, static_cast<Rotation>(i % 6), 2 + i / 6), gElevation, nullptr);
+        for (int n = 0; n < 4; n++) give(list[i], things[i % 4][n], n == 1 || n == 3 ? 5 : 1);
+        critterKill(list[i], static_cast<AnimationType>(-1), true);
+    }
+}
 
 bool padHostPicture(int fid, int* width, int* height, std::vector<unsigned int>* pixels)
 {

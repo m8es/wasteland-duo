@@ -400,10 +400,8 @@
         const float card = (wide - 14 * unit - 5 * gap) / 5;
         lv.panel[0] = { x0, pt, card * 3 + gap * 4, pb - pt };
         lv.panel[1] = { x1 - (card * 2 + gap * 3), pt, card * 2 + gap * 3, pb - pt };
-        text(r, "TAP TO TAKE", lv.panel[0].x + 2 * unit, pt - 20 * unit, 15 * unit, dim);
+        text(r, lv.loot.side[0].empty() ? "" : "TAP TO TAKE, HOLD FOR MORE", lv.panel[0].x + 2 * unit, pt - 20 * unit, 15 * unit, dim);
         text(r, lv.loot.mine.c_str(), lv.panel[1].x + 2 * unit, pt - 20 * unit, 15 * unit, dim);
-        const char* tip = "HOLD FOR MORE";
-        text(r, tip, lv.panel[0].x + lv.panel[0].w - textWidth(tip, 15 * unit) - 2 * unit, pt - 20 * unit, 15 * unit, dim);
         for (int side = 0; side < 2; side++) {
             const SDL_FRect& p = lv.panel[side];
             box(r, kIconDisc, p, 8 * unit, { 28, 26, 19, 255 });

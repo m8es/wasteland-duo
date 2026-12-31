@@ -1,7 +1,15 @@
 // What pad_host1.cc and pad_host2.cc offer to the engine.
 #pragma once
 
+#include <functional>
+
 namespace fallout {
+
+struct Object;
+
+// The loot window for fingers. move carries out one wish: 0 no room, 1 caught
+// stealing, 2 done, 3 nothing happened. Returns whether the thief was caught.
+bool padHostLoot(Object* target, bool steal, const std::function<int(Object* from, Object* to, Object* item, int count, bool planting)>& move);
 
 // The game's action list (talk, look, use ...) as big buttons.
 template <typename Item> int padActionMenuIndex(const Item* items, int count, int objectType);

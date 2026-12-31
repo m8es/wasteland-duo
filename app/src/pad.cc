@@ -1253,6 +1253,20 @@ namespace {
             } else {
                 printf("pad: no answer %s of %zu\n", arg, answerRects.size());
             }
+        } else if (strcmp(word, "at") == 0) {
+            // A finger rests on the thing of that name.
+            std::vector<PadTag> all;
+            padHostTags(&all, true);
+            bool found = false;
+            for (const PadTag& tag : all) {
+                if (found || (strcmp(arg, "*") == 0 ? tag.color == 0 || tag.y < 20 || tag.y > 330 || tag.x < 20 || tag.x > viewW - 20 : tag.text != arg)) continue;
+                found = true;
+                outAt(static_cast<float>(tag.x), static_cast<float>(tag.y + (tag.color > 0 ? 25 : 8)), &script.x2, &script.y2);
+                fingerDown(77, script.x2, script.y2);
+                script.lifting = true;
+                script.until = now + 700;
+            }
+            if (!found) printf("pad: nothing named \"%s\"\n", arg);
         } else if (strcmp(word, "foe") == 0) {
             // A tap on the enemy nearest to the middle.
             std::vector<PadTag> all;
@@ -1288,6 +1302,28 @@ namespace {
             SDL_zero(event);
             event.type = a > 0 ? SDL_APP_DIDENTERFOREGROUND : SDL_APP_WILLENTERBACKGROUND;
             SDL_PushEvent(&event);
+        } else if (strcmp(word, "give") == 0 || strcmp(word, "bodies") == 0 || strcmp(word, "place") == 0 || strcmp(word, "hurt") == 0) {
+            padHostTest(word, static_cast<int>(a), static_cast<int>(b));
+        } else if (strcmp(word, "loot") == 0) {
+            // A button of the loot window: loot 2; or a card: loot card 0 3
+            char kind[16] = "";
+            int side = 0, card = 0, id = atoi(arg);
+            sscanf(arg, "%15s %d %d", kind, &side, &card);
+            bool isCard = strcmp(kind, "card") == 0 || strcmp(kind, "hold") == 0;
+            SDL_FRect r = { -1, -1, 0, 0 };
+            if (isCard && card < static_cast<int>(lv.cards[side].size())) r = lv.cards[side][card];
+            for (const LootButton& b : lv.buttons) {
+                if (!isCard && b.id == id) r = b.r;
+            }
+            if (r.w > 0) {
+                script.x2 = r.x + r.w / 2;
+                script.y2 = r.y + r.h / 2;
+                fingerDown(77, script.x2, script.y2);
+                script.lifting = true;
+                script.until = now + (kind[0] == 'h' ? 700 : 80);
+            } else {
+                printf("pad: no loot %s\n", arg);
+            }
         } else if (strcmp(word, "scene") == 0) {
             printf("pad: scene %d %s\n", padHostScene(), arg);
         } else if (strcmp(word, "shot") == 0) {

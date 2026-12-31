@@ -114,7 +114,7 @@ bool padHostLoot(Object* target, bool steal, const std::function<int(Object* fro
                 int result = move(thing->owner, to, thing->item, wish.count, true);
                 caught = result == 1;
                 if (result == 2) sound("iputdown");
-                if (result == 0) padLootSay("There is no room in there for that.");
+                if (result == 0) padLootSay(openThere.empty() ? "You can't put that there." : "There is no room in there for that.");
             }
             break;
         case PadLootWish::kTake:
