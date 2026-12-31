@@ -53,6 +53,7 @@ void padInit(); // before the window is made
 void padViewSize(int* width, int* height); // the size the engine should draw
 bool padEvent(const SDL_Event& event); // true: it was a finger, and is done
 bool padMouse(int* x, int* y, int* buttons, int* wheelX, int* wheelY); // buttons: 1 left, 2 right
+void padSides(const SDL_Surface* picture); // looks whether a menu leaves the sides black
 void padBegin(SDL_Renderer* renderer, int width, int height); // before the picture is drawn
 void padEnd(SDL_Renderer* renderer); // draws the buttons
 PadPress padPress();
@@ -67,6 +68,10 @@ void padSpot(); // the engine's loop is at a point where saving is fine
 void padFight(); // a fight is about to begin
 void padHurt(int damage, bool hero); // a blow landed
 void padNote(const char* text); // a line for the small green screen
+// Films fill the display: padFilm(true) before one, padFilm(false) after it.
+void padFilm(bool on);
+bool padFilmFrame(const unsigned char* pixels, int width, int height, int pitch, const SDL_Color* colors); // true: taken
+bool padFilmWords(const char* text); // the subtitle from now on; true: taken
 
 // Answered by the game's own part.
 PadScene padHostScene();

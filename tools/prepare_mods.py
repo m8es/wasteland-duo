@@ -122,7 +122,7 @@ def inno(downloads, word, work, *more):
 
 
 def unzip(downloads, word, work, wanted=lambda n: True):
-    files = [n for n in os.listdir(downloads) if word in n.lower() and n.lower().endswith(".zip")]
+    files = [n for n in os.listdir(downloads) if any(w in n.lower() for w in word) and n.lower().endswith(".zip")]
     with zipfile.ZipFile(os.path.join(downloads, files[0])) as z:
         names = [n for n in z.namelist() if "__MACOSX" not in n and n.lower().rsplit(".", 1)[-1] not in SKIP and wanted(n)]
         z.extractall(work, names)
@@ -151,7 +151,7 @@ def nevada(d, f2, work, out):
 
 
 def sonora(d, f2, work, out):
-    base = unzip(d, "sonora", work, lambda n: "fallout-sonora" not in n and "mapper" not in n)
+    base = unzip(d, ("sonora",), work, lambda n: "fallout-sonora" not in n and "mapper" not in n)
     take(base, out, ["data", "master.dat", "critter.dat", "fission.dat"])
     config(out, own_archives=True)
 
@@ -163,7 +163,7 @@ def olympus(d, f2, work, out):
 
 
 def yesterday(d, f2, work, out):
-    base = unzip(d, "yes", work, lambda n: "/_tools/" not in n and "/appearance/" not in n)
+    base = unzip(d, ("fallouty", "yes.zip"), work, lambda n: "/_tools/" not in n and "/appearance/" not in n)
     take(base, out, ["data", "mods", "ddraw.ini", "sfall.dat"])
     shutil.copyfile(child(f2, "patch000.dat"), os.path.join(out, "patch000.dat"))
     pack(os.path.join(base, "f2_res.dat"), os.path.join(out, "f2_res.dat"))
@@ -173,7 +173,7 @@ def yesterday(d, f2, work, out):
 
 
 def mutants(d, f2, work, out):
-    base = unzip(d, "mrising", work)
+    base = unzip(d, ("mutantsrising", "mrising"), work)
     take(base, out, ["data", "ddraw.ini", "sfall.dat", "f2_res.dat", "Books.ini", "Elevators.ini", "Perks.ini"])
     mods = os.path.join(out, "mods")
     os.makedirs(mods, exist_ok=True)

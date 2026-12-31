@@ -420,10 +420,18 @@ index 73dfd7a..6a7828c 100644
          return -1;
      }
 diff --git a/src/game/gmovie.cc b/src/game/gmovie.cc
-index 9a01870..2ccfc97 100644
+index 9a01870..0be89f7 100644
 --- a/src/game/gmovie.cc
 +++ b/src/game/gmovie.cc
-@@ -119,6 +119,12 @@ int gmovie_play(int game_movie, int game_movie_flags)
+@@ -11,6 +11,7 @@
+ #include "game/moviefx.h"
+ #include "game/palette.h"
+ #include "int/movie.h"
++#include "pad.h"
+ #include "int/window.h"
+ #include "platform_compat.h"
+ #include "plib/color/color.h"
+@@ -119,6 +120,12 @@ int gmovie_play(int game_movie, int game_movie_flags)
  
      int gameMovieWindowX = (screenGetWidth() - GAME_MOVIE_WINDOW_WIDTH) / 2;
      int gameMovieWindowY = (screenGetHeight() - GAME_MOVIE_WINDOW_HEIGHT) / 2;
@@ -436,7 +444,23 @@ index 9a01870..2ccfc97 100644
      int win = win_add(gameMovieWindowX,
          gameMovieWindowY,
          GAME_MOVIE_WINDOW_WIDTH,
-@@ -233,6 +239,9 @@ int gmovie_play(int game_movie, int game_movie_flags)
+@@ -185,6 +192,7 @@ int gmovie_play(int game_movie, int game_movie_flags)
+ 
+     moviefx_start(movieFilePath);
+ 
++    padFilm(true);
+     movieRun(win, movieFilePath);
+ 
+     int v11 = 0;
+@@ -209,6 +217,7 @@ int gmovie_play(int game_movie, int game_movie_flags)
+     movieStop();
+     moviefx_stop();
+     movieUpdate();
++    padFilm(false);
+     palette_set_to(black_palette);
+ 
+     gmovie_played_list[game_movie] = 1;
+@@ -233,6 +242,9 @@ int gmovie_play(int game_movie, int game_movie_flags)
      }
  
      win_delete(win);
@@ -1063,6 +1087,48 @@ index 74760fe..aaf5f8a 100644
                      index++;
                  } else {
                      if (index == 0 && scriptListExtent->length == 1) {
+diff --git a/src/int/movie.cc b/src/int/movie.cc
+index 6f7abf0..c7cc8ee 100644
+--- a/src/int/movie.cc
++++ b/src/int/movie.cc
+@@ -1,5 +1,7 @@
+ #include "int/movie.h"
+ 
++#include "pad.h"
++
+ #include <string.h>
+ 
+ #include <SDL.h>
+@@ -313,6 +315,15 @@ static void movie_MVE_ShowFrame(SDL_Surface* surface, int srcWidth, int srcHeigh
+         }
+     }
+ 
++    if (SDL_LockSurface(surface) == 0) {
++        bool taken = padFilmFrame(static_cast<unsigned char*>(surface->pixels) + srcY * surface->pitch + srcX, srcWidth, srcHeight, surface->pitch, gSdlSurface->format->palette->colors);
++        SDL_UnlockSurface(surface);
++        if (taken) {
++            renderPresent();
++            return;
++        }
++    }
++
+     SDL_SetSurfacePalette(surface, gSdlSurface->format->palette);
+     SDL_BlitSurface(surface, &srcRect, gSdlSurface, &destRect);
+     SDL_BlitSurface(gSdlSurface, NULL, gSdlTextureSurface, NULL);
+@@ -780,6 +791,13 @@ static void doSubtitle()
+ 
+         MovieSubtitleListNode* next = subtitleList->next;
+ 
++        if (padFilmWords(subtitleList->text)) {
++            myfree(subtitleList->text, __FILE__, __LINE__);
++            myfree(subtitleList, __FILE__, __LINE__);
++            subtitleList = next;
++            continue;
++        }
++
+         win_fill(GNWWin, 0, v2, subtitleW, subtitleH, 0);
+ 
+         int oldFont;
 diff --git a/src/int/support/intextra.cc b/src/int/support/intextra.cc
 index 60bb6ba..a7774c2 100644
 --- a/src/int/support/intextra.cc
@@ -1299,7 +1365,7 @@ index 3f3fdc5..c3dd7f1 100644
      if (!dxinput_get_mouse_state(&mouseData)) {
          mouseData.x = 0;
 diff --git a/src/plib/gnw/svga.cc b/src/plib/gnw/svga.cc
-index 98f8b00..f37c1df 100644
+index 98f8b00..ef3d816 100644
 --- a/src/plib/gnw/svga.cc
 +++ b/src/plib/gnw/svga.cc
 @@ -1,5 +1,6 @@
@@ -1337,11 +1403,12 @@ index 98f8b00..f37c1df 100644
          return false;
      }
  
-@@ -229,7 +237,14 @@ void renderPresent()
+@@ -229,7 +237,15 @@ void renderPresent()
  {
      SDL_UpdateTexture(gSdlTexture, NULL, gSdlTextureSurface->pixels, gSdlTextureSurface->pitch);
      SDL_RenderClear(gSdlRenderer);
 -    SDL_RenderCopy(gSdlRenderer, gSdlTexture, NULL, NULL);
++    padSides(gSdlTextureSurface);
 +    padBegin(gSdlRenderer, screenGetWidth(), screenGetHeight());
 +    if (padActive()) {
 +        SDL_Rect whole = { 0, 0, screenGetWidth(), screenGetHeight() };

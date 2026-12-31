@@ -62,6 +62,7 @@ namespace {
     int outW = 0, outH = 0;
     SDL_FRect picture = { 0, 0, 640, 480 };
     float unit = 1;
+    bool narrow = false; // only the middle 640 columns are used, and shown
 
     // The finger that plays; others only cancel it or push buttons.
     SDL_FingerID finger = 0;
@@ -148,9 +149,11 @@ namespace {
         return x >= r.x - extra && y >= r.y - extra && x < r.x + r.w + extra && y < r.y + r.h + extra;
     }
 
+    float shownW() { return narrow ? 640.0f : viewW; }
+
     void toGame(float x, float y, float* gx, float* gy)
     {
-        *gx = std::min(std::max((x - picture.x) * viewW / picture.w, 0.0f), viewW - 1.0f);
+        *gx = std::min(std::max((x - picture.x) * shownW() / picture.w + (viewW - shownW()) / 2, 0.0f), viewW - 1.0f);
         *gy = std::min(std::max((y - picture.y) * viewH / picture.h, 0.0f), viewH - 1.0f);
     }
 
@@ -255,7 +258,7 @@ namespace {
             return;
         }
         if (talking) {
-            knobs.push_back({ kLetters, kIconNone, "Aa", { picture.x + 6 * unit, picture.y + 6 * unit, 40 * unit, 34 * unit }, large(), true });
+            knobs.push_back({ kLetters, kIconNone, "Aa", { picture.x + 12 * unit, picture.y + 12 * unit, 40 * unit, 34 * unit }, large(), true });
             return;
         }
         if (scene != kSceneMap && scene != kSceneTurn) {
@@ -272,7 +275,7 @@ namespace {
         };
         auto at = [&](int n) { return bottom - n * (size + gap); };
 
-        add(kMenu, kIconMenu, "MENU", left, picture.y + 6 * unit);
+        add(kMenu, kIconMenu, "MENU", left + 6 * unit, picture.y + 12 * unit); // clear of the round corner
 
         if (padHostSpecialPointer()) {
             add(kCancel, kIconBack, "CANCEL", right, at(0));
@@ -855,7 +858,7 @@ namespace {
         for (const PadTag& tag : tags) {
             float h = (large() ? 14 : 11) * unit;
             float w = textWidth(tag.text.c_str(), h) + 7 * unit;
-            SDL_FRect b = { picture.x + tag.x * unit - w / 2, picture.y + tag.y * unit - h - 3 * unit, w, h + 2 * unit };
+            SDL_FRect b = { picture.x + tag.x * picture.w / viewW - w / 2, picture.y + tag.y * unit - h - 3 * unit, w, h + 2 * unit };
             b.x = std::min(std::max(b.x, picture.x), picture.x + picture.w - w);
             b.y = std::max(b.y, picture.y);
             bool clash = true;
@@ -927,7 +930,7 @@ namespace {
             return;
         }
         if (!large()) return;
-        talkArea = { picture.x + (talk.left - 2) * unit, picture.y + (talk.top - 2) * unit, (talk.right - talk.left + 5) * unit, (talk.bottom - talk.top + 5) * unit };
+        talkArea = { picture.x + (talk.left - 2 - (viewW - shownW()) / 2) * picture.w / shownW(), picture.y + (talk.top - 2) * unit, (talk.right - talk.left + 5) * picture.w / shownW(), (talk.bottom - talk.top + 5) * unit };
         float inner = talkArea.w - 20 * unit;
         std::string reply = plain(talk.reply);
         std::vector<std::string> said;
@@ -1033,7 +1036,7 @@ namespace {
 
     void outAt(float gx, float gy, float* x, float* y)
     {
-        *x = picture.x + (gx + 0.5f) * unit;
+        *x = picture.x + (gx + 0.5f - (viewW - shownW()) / 2) * picture.w / shownW();
         *y = picture.y + (gy + 0.5f) * unit;
     }
 
@@ -1198,6 +1201,15 @@ namespace {
 
 } // namespace
 
+// The camera and the status bar only take room on the outer display. The inner
+// one has its camera behind the picture, so all of it can be used.
+static void covered(int* l, int* t, int* r, int* b)
+{
+    padPhoneInsets(l, t, r, b);
+    int w = 0, h = 0;
+    if (padPhoneSize(&w, &h) && std::min(w, h) >= 540) *l = *t = *r = *b = 0;
+}
+
 bool padActive() { return active; }
 
 void padInit()
@@ -1215,7 +1227,7 @@ void padInit()
     // buttons are as large as they can be; the width follows the screen.
     int w = 0, h = 0, l = 0, t = 0, r = 0, b = 0;
     if (padPhoneSize(&w, &h)) {
-        padPhoneInsets(&l, &t, &r, &b);
+        covered(&l, &t, &r, &b);
         w -= l + r;
         h -= t + b;
         if (w > h && h > 0) {
@@ -1330,6 +1342,31 @@ static void keepCover(SDL_Renderer* renderer)
     SDL_FreeSurface(small);
 }
 
+// Menus are 640 wide. Where nothing is beside them, they fill the display too.
+void padSides(const SDL_Surface* s)
+{
+    if (!active || s == nullptr || s->format->BytesPerPixel != 4) return;
+    int side = (s->w - 640) / 2;
+    PadScene scene = padHostScene();
+    if (side <= 0 || side > 32 || (scene != kSceneScreen && scene != kSceneWorld)) {
+        narrow = false;
+        return;
+    }
+    Uint32 color = s->format->Rmask | s->format->Gmask | s->format->Bmask;
+    bool dark = true; // all of it, between two screens
+    for (int y = 0; y < s->h; y++) {
+        const Uint32* row = reinterpret_cast<const Uint32*>(static_cast<const Uint8*>(s->pixels) + y * s->pitch);
+        for (int x = 0; x < side; x++) {
+            if (((row[x] | row[s->w - 1 - x]) & color) != 0) {
+                narrow = false;
+                return;
+            }
+        }
+        for (int x = side + y % 7; dark && x < s->w - side; x += 7) dark = (row[x] & color) == 0;
+    }
+    if (!dark) narrow = true;
+}
+
 void padBegin(SDL_Renderer* renderer, int width, int height)
 {
     if (!active) return;
@@ -1340,7 +1377,7 @@ void padBegin(SDL_Renderer* renderer, int width, int height)
     SDL_GetRendererOutputSize(renderer, &outW, &outH);
     int l = 0, t = 0, r = 0, b = 0;
     int phoneW = 0, phoneH = 0;
-    padPhoneInsets(&l, &t, &r, &b);
+    covered(&l, &t, &r, &b);
     if (padPhoneSize(&phoneW, &phoneH) && phoneW > 0) {
         float k = static_cast<float>(outW) / phoneW;
         l = static_cast<int>(l * k);
@@ -1352,16 +1389,104 @@ void padBegin(SDL_Renderer* renderer, int width, int height)
     unit = std::min(w / width, h / height);
     picture.w = width * unit;
     picture.h = height * unit;
+    // A sliver beside the picture is worse than a picture a little wider.
+    if (w / picture.w < 1.08f) picture.w = w;
+    if (h / picture.h < 1.08f) picture.h = h;
     picture.x = l + (w - picture.w) / 2;
     picture.y = t + (h - picture.h) / 2;
     SDL_Rect view = { static_cast<int>(picture.x + 0.5f), static_cast<int>(picture.y + 0.5f), static_cast<int>(picture.w + 0.5f), static_cast<int>(picture.h + 0.5f) };
+    if (narrow) {
+        view.w = static_cast<int>(picture.w * width / 640 + 0.5f);
+        view.x = static_cast<int>(picture.x - (view.w - picture.w) / 2);
+    }
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     SDL_RenderSetViewport(renderer, &view);
-    SDL_RenderSetScale(renderer, picture.w / width, picture.h / height);
+    SDL_RenderSetScale(renderer, static_cast<float>(view.w) / width, picture.h / height);
 }
 
 static void standStill(SDL_Renderer* renderer);
+
+// --- Films
+
+static bool filmOn = false, filmNew = false;
+static int filmW = 0, filmH = 0;
+static std::vector<Uint32> filmPixels;
+static SDL_Texture* filmTexture = nullptr;
+static SDL_Renderer* filmOwner = nullptr;
+static std::string filmWords;
+
+void padFilm(bool on)
+{
+    filmOn = active && on;
+    filmNew = false;
+    filmW = filmH = 0;
+    filmWords.clear();
+}
+
+bool padFilmFrame(const unsigned char* pixels, int width, int height, int pitch, const SDL_Color* colors)
+{
+    if (!filmOn || width <= 0 || height <= 0) return false;
+    Uint32 colour[256];
+    for (int i = 0; i < 256; i++) colour[i] = 0xFF000000u | colors[i].r << 16 | colors[i].g << 8 | colors[i].b;
+    filmPixels.resize(static_cast<size_t>(width) * height);
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) filmPixels[static_cast<size_t>(y) * width + x] = colour[pixels[y * pitch + x]];
+    }
+    filmW = width;
+    filmH = height;
+    filmNew = true;
+    return true;
+}
+
+bool padFilmWords(const char* words)
+{
+    if (!filmOn) return false;
+    filmWords = plain(words);
+    return true;
+}
+
+static void drawFilm(SDL_Renderer* renderer)
+{
+    if (!filmOn || filmW == 0) return;
+    int w = 0, h = 0;
+    if (filmTexture != nullptr && filmOwner == renderer) SDL_QueryTexture(filmTexture, nullptr, nullptr, &w, &h);
+    if (w != filmW || h != filmH) {
+        if (filmTexture != nullptr && filmOwner == renderer) SDL_DestroyTexture(filmTexture);
+        filmTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, filmW, filmH);
+        filmOwner = renderer;
+        if (filmTexture == nullptr) return;
+        SDL_SetTextureScaleMode(filmTexture, SDL_ScaleModeLinear);
+        filmNew = true;
+    }
+    if (filmNew) SDL_UpdateTexture(filmTexture, nullptr, filmPixels.data(), filmW * 4);
+    filmNew = false;
+
+    // The whole display: first a little is cut off, then the picture is
+    // stretched a little, and only very wide films lose more at their sides.
+    float wide = static_cast<float>(filmW) / filmH, screen = static_cast<float>(outW) / outH;
+    float off = std::max(wide / screen, screen / wide), stretch = std::min(std::max(off / 1.08f, 1.0f), 1.15f);
+    float cut = stretch / off; // how much of the longer side stays
+    SDL_Rect from = { 0, 0, filmW, filmH };
+    if (wide > screen) {
+        from.w = std::min(filmW, static_cast<int>(filmW * cut + 0.5f));
+        from.x = (filmW - from.w) / 2;
+    } else {
+        from.h = std::min(filmH, static_cast<int>(filmH * cut + 0.5f));
+        from.y = (filmH - from.h) / 2;
+    }
+    SDL_RenderCopy(renderer, filmTexture, &from, nullptr);
+
+    if (filmWords.empty()) return;
+    float size = 19 * unit;
+    std::vector<std::string> lines = wrap(filmWords, outW * 0.8f, size);
+    float most = 0;
+    for (const std::string& s : lines) most = std::max(most, textWidth(s.c_str(), size));
+    float tall = lines.size() * size * 1.05f + 6 * unit;
+    SDL_FRect b = { (outW - most) / 2 - 10 * unit, outH - tall - 14 * unit, most + 20 * unit, tall };
+    box(renderer, kIconDisc, b, 6 * unit, { 0, 0, 0, 150 });
+    for (size_t i = 0; i < lines.size(); i++) text(renderer, lines[i].c_str(), (outW - textWidth(lines[i].c_str(), size)) / 2, b.y + 2 * unit + i * size * 1.05f, size, { 245, 242, 232, 255 });
+}
 
 void padEnd(SDL_Renderer* renderer)
 {
@@ -1370,6 +1495,12 @@ void padEnd(SDL_Renderer* renderer)
     SDL_RenderSetViewport(renderer, nullptr);
     keepCover(renderer);
     makeAtlas(renderer);
+    if (filmOn && filmW > 0) {
+        drawFilm(renderer);
+        runScript(renderer);
+        standStill(renderer);
+        return;
+    }
     drawTalk(renderer);
     if (menuOpen) {
         drawMenu(renderer);
@@ -1380,7 +1511,7 @@ void padEnd(SDL_Renderer* renderer)
     }
     drawPointer(renderer);
     if (savedNoteUntil > SDL_GetTicks()) {
-        text(renderer, "SAVED", picture.x + picture.w - textWidth("SAVED", 13 * unit) - 8 * unit, picture.y + 6 * unit, 13 * unit, { 255, 214, 120, 200 });
+        text(renderer, "SAVED", picture.x + picture.w - textWidth("SAVED", 13 * unit) - 18 * unit, picture.y + 12 * unit, 13 * unit, { 255, 214, 120, 200 });
     }
     if (inFight && padHostScene() == kSceneWait) {
         const char* words = rushing ? ">>  FAST" : "HOLD TO SPEED UP";
