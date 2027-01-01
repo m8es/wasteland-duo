@@ -73,6 +73,8 @@ struct Shared {
     signer: Option<Signer>,
     /// The page after a finished run.
     finished: Option<bool>,
+    /// Files added to games that were on the phone already.
+    added: usize,
     kept: Kept,
 }
 
@@ -181,6 +183,7 @@ impl App {
         let email = {
             let mut s = state.lock().unwrap();
             s.error = None;
+            s.added = 0;
             s.work = Some(("Getting ready".into(), 0.0));
             if s.kept.remember {
                 apple::remember(&s.kept.email, &password);
@@ -267,7 +270,12 @@ async fn run(
         s.kept.save();
     }
 
-    if !games.is_empty() {
+    // Games already on the phone get the files that they lack.
+    let old: Vec<Game> = {
+        let s = state.lock().unwrap();
+        s.games.iter().map(|(g, _)| g).filter(|g| phone.games.contains(&g.folder) && !games.iter().any(|new| new.folder == g.folder)).cloned().collect()
+    };
+    if !games.is_empty() || !old.is_empty() {
         say("Looking for the app on the phone", 0.0);
         let mut app = None;
         for _ in 0..10 {
@@ -297,6 +305,16 @@ async fn run(
             .await
             .map_err(|e| -> Failure { (e, String::new()) })?;
             before += game.bytes;
+        }
+        for game in &old {
+            say(&format!("Checking {} for missing files", game.title), 0.0);
+            let added = phone::mend(&provider, &app, game, |done, all| {
+                say(&format!("Adding missing files to {}", game.title), done as f32 / all.max(1) as f32);
+                !stop.load(Ordering::Relaxed)
+            })
+            .await
+            .map_err(|e| -> Failure { (if install { format!("The app is on the phone and works. {e}") } else { e }, String::new()) })?;
+            state.lock().unwrap().added += added;
         }
     }
     Ok(())
@@ -524,6 +542,9 @@ fn finished(ui: &mut egui::Ui, s: &mut Shared, installed: bool) {
     let udid = if let Link::Ready(p) = &s.link { p.udid.clone() } else { String::new() };
     card(ui, "", "All done", true, |ui| {
         ui.label(if installed { "The app is on your iPhone. It starts for 7 days with a free Apple account. After that, plug the phone in, open this program and press Renew. Your games and saves stay on the phone." } else { "The games are on your iPhone. Open Wasteland Duo and pick one." });
+        if s.added > 0 {
+            ui.label(format!("{} missing files, such as music, were added to the games on your iPhone.", s.added));
+        }
     });
     if !installed {
         return;

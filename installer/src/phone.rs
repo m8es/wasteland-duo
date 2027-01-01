@@ -11,7 +11,10 @@ use idevice::{
     provider::{IdeviceProvider, UsbmuxdProvider},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 pub const APP: &str = "io.github.m8es.wastelandduo";
 
@@ -215,4 +218,80 @@ pub async fn copy_game(provider: &dyn IdeviceProvider, app: &str, game: &Game, t
     afc.remove(format!("{base}/duo.part")).await.map_err(say)?;
     tell(done);
     Ok(())
+}
+
+/// Adds the files that a game on the phone doesn't have yet: earlier versions
+/// of this program left some out, such as the music a mod shares with the game
+/// around it. Nothing that is there is changed. Says how many were added.
+pub async fn mend(provider: &dyn IdeviceProvider, app: &str, game: &Game, tell: impl Fn(u64, u64) -> bool) -> Result<usize, String> {
+    let say = |e: IdeviceError| format!("The phone stopped answering while {} was checked ({e}).", game.title);
+    let mut afc = documents(provider, app).await.map_err(say)?;
+    let base = format!("/Documents/{}", game.folder);
+    let items = games::files(game);
+
+    // What is there, looked at once per folder, in the phone's own spelling.
+    let mut there: HashMap<String, String> = HashMap::new();
+    // One folder can be there twice, as data and DATA.
+    let mut spellings: HashMap<String, Vec<String>> = HashMap::new();
+    for name in afc.list_dir(base.as_str()).await.map_err(say)? {
+        spellings.entry(name.to_lowercase()).or_default().push(name.clone());
+        there.insert(name.to_lowercase(), name);
+    }
+    if !there.contains_key("duo.txt") || there.contains_key("duo.part") {
+        return Ok(0);
+    }
+    for dir in games::folders(&items) {
+        for real in spellings.get(&dir).cloned().unwrap_or_default() {
+            for name in afc.list_dir(format!("{base}/{real}")).await.map_err(say)? {
+                let (low, name) = (format!("{dir}/{}", name.to_lowercase()), format!("{real}/{name}"));
+                spellings.entry(low.clone()).or_default().push(name.clone());
+                there.insert(low, name);
+            }
+        }
+    }
+
+    let lacking = games::lacking(&items, &there);
+    let total: u64 = lacking.iter().map(|i| i.bytes).sum();
+    if lacking.is_empty() {
+        return Ok(0);
+    }
+    if let Ok(info) = afc.get_device_info().await
+        && (info.free_bytes as u64) < total + 200_000_000
+    {
+        return Err(format!("The phone has too little free space for the files that {} lacks: {:.0} MB.", game.title, total as f64 / 1e6));
+    }
+    let half = format!("{base}/duo.new");
+    let (mut done, mut added) = (0u64, 0);
+    for item in lacking {
+        if !tell(done, total) {
+            return Err("Stopped. The next try goes on where this one ended.".into());
+        }
+        let (dir, name) = item.to.rsplit_once('/').unwrap_or(("", &item.to));
+        let (mut low, mut real) = (String::new(), String::new());
+        for part in dir.split('/').filter(|p| !p.is_empty()) {
+            let slash = if low.is_empty() { "" } else { "/" };
+            low = format!("{low}{slash}{}", part.to_lowercase());
+            real = match there.get(&low) {
+                Some(known) => known.clone(),
+                None => {
+                    let new = format!("{real}{slash}{part}");
+                    afc.mk_dir(format!("{base}/{new}")).await.map_err(say)?;
+                    there.insert(low.clone(), new.clone());
+                    new
+                }
+            };
+        }
+        let mut data = std::fs::read(&item.from).map_err(|e| format!("Can't read {}: {e}", item.from.display()))?;
+        if item.text {
+            data = games::without_returns(data);
+        }
+        // Under another name until it is whole, so that a pulled cable leaves no half file.
+        put(&mut afc, &half, &data, |_| {}).await.map_err(say)?;
+        let target = if real.is_empty() { format!("{base}/{name}") } else { format!("{base}/{real}/{name}") };
+        afc.rename(half.as_str(), target.as_str()).await.map_err(say)?;
+        tracing::info!("added {target}");
+        done += item.bytes;
+        added += 1;
+    }
+    Ok(added)
 }

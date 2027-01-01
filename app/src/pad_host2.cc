@@ -24,6 +24,7 @@
 #include "mouse.h"
 #include "object.h"
 #include "party_member.h"
+#include "perk.h"
 #include "proto.h"
 #include "proto_instance.h"
 #include "scripts.h"
@@ -594,11 +595,29 @@ void padHostTest(const char* what, int a, int b)
             itemAdd(to, o, count);
         }
     };
+    if (strcmp(what, "who") == 0) {
+        int alive = 0, dead = 0;
+        for (Object* o = objectFindFirst(); o != nullptr; o = objectFindNext()) {
+            if (!(typeOf(o) == OBJ_TYPE_CRITTER) || o == gDude) continue;
+            (critterIsDead(o) ? dead : alive)++;
+            if (a != 2) printf("pad: who %s at %d, level %d, %s, %d hp, results %x\n", objectGetName(o), o->tile, static_cast<int>(o->elevation), critterIsDead(o) ? "DEAD" : "alive", critterGetHitPoints(o), static_cast<unsigned>(o->data.critter.combat.results));
+        }
+        printf("pad: map %d %s, %d alive, %d dead\n", static_cast<int>(gMapHeader.index), gMapHeader.name, alive, dead);
+        return;
+    }
+    if (strcmp(what, "perk") == 0) {
+        perkAddForce(gDude, static_cast<Perk>(a));
+        return;
+    }
     if (what[0] == 'g') {
         give(gDude, a, b);
         return;
     }
     if (what[0] == 't') {
+        if (a >= 0 && !mapIsValid(static_cast<Map>(a))) {
+            printf("pad: there are %d maps\n", wmMapMaxCount());
+            return;
+        }
         MapTransition way = { static_cast<decltype(MapTransition::map)>(a), static_cast<decltype(MapTransition::elevation)>(b), -1, static_cast<decltype(MapTransition::rotation)>(0) };
         mapSetTransition(&way);
         return;

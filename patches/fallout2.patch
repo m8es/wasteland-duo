@@ -515,18 +515,115 @@ index 7744f6c..906cd5e 100644
          audioFile->fileSize *= 2;
          audioFile->bitsPerSample = 16;
  
+diff --git a/src/character_editor.cc b/src/character_editor.cc
+index 7cdab3c..126bbca 100644
+--- a/src/character_editor.cc
++++ b/src/character_editor.cc
+@@ -2096,7 +2096,8 @@ static void characterEditorDrawPerksFolder()
+ 
+     characterEditorFolderViewClear();
+ 
+-    if (gCharacterEditorTempTraits[0] != -1) {
++    const auto& fakeTraits = sfallPerksGetFakeTraits();
++    if (gCharacterEditorTempTraits[0] != -1 || !fakeTraits.empty()) {
+         // TRAITS
+         string = getmsg(&gCharacterEditorMessageList, &gCharacterEditorMessageListItem, 156);
+         if (characterEditorFolderViewDrawHeading(string)) {
+@@ -2132,6 +2133,29 @@ static void characterEditorDrawPerksFolder()
+         }
+     }
+ 
++    auto drawFakePerk = [&](const SfallFakePerk& fakePerk) {
++        if (fakePerk.ownerId != 0 || fakePerk.rank == 0) {
++            return;
++        }
++        if (fakePerk.rank == 1) {
++            snprintf(perkName, sizeof(perkName), "%s", fakePerk.name.data());
++        } else {
++            snprintf(perkName, sizeof(perkName), "%s (%d)", fakePerk.name.data(), fakePerk.rank);
++        }
++        if (characterEditorFolderViewDrawString(perkName)) {
++            memcpy(fakePerkCardName, fakePerk.name.data(), sizeof(fakePerkCardName));
++            memcpy(fakePerkCardDescription, fakePerk.description.data(), sizeof(fakePerkCardDescription));
++            gCharacterEditorFolderCardFrmId = static_cast<SkillDexFrameId>(fakePerk.image);
++            gCharacterEditorFolderCardTitle = fakePerkCardName;
++            gCharacterEditorFolderCardSubtitle = nullptr;
++            gCharacterEditorFolderCardDescription = fakePerkCardDescription;
++            hasContent = true;
++        }
++    };
++    for (const auto& fakeTrait : fakeTraits) {
++        drawFakePerk(fakeTrait);
++    }
++
+     Perk perk;
+ 
+     for (perk = PERK_FIRST; perk < PERK_COUNT; perk++) {
+@@ -2189,23 +2213,7 @@ static void characterEditorDrawPerksFolder()
+     }
+ 
+     for (const auto& fakePerk : fakePerks) {
+-        if (fakePerk.ownerId != 0 || fakePerk.rank == 0) {
+-            continue;
+-        }
+-        if (fakePerk.rank == 1) {
+-            snprintf(perkName, sizeof(perkName), "%s", fakePerk.name.data());
+-        } else {
+-            snprintf(perkName, sizeof(perkName), "%s (%d)", fakePerk.name.data(), fakePerk.rank);
+-        }
+-        if (characterEditorFolderViewDrawString(perkName)) {
+-            memcpy(fakePerkCardName, fakePerk.name.data(), sizeof(fakePerkCardName));
+-            memcpy(fakePerkCardDescription, fakePerk.description.data(), sizeof(fakePerkCardDescription));
+-            gCharacterEditorFolderCardFrmId = static_cast<SkillDexFrameId>(fakePerk.image);
+-            gCharacterEditorFolderCardTitle = fakePerkCardName;
+-            gCharacterEditorFolderCardSubtitle = nullptr;
+-            gCharacterEditorFolderCardDescription = fakePerkCardDescription;
+-            hasContent = true;
+-        }
++        drawFakePerk(fakePerk);
+     }
+ 
+     if (!hasContent) {
+@@ -6081,7 +6089,10 @@ static int perkDialogShow()
+     const char* msg;
+ 
+     // PICK A NEW PERK
+-    msg = getmsg(&gCharacterEditorMessageList, &gCharacterEditorMessageListItem, 152);
++    msg = sfallPerksGetBoxTitle();
++    if (msg == nullptr) {
++        msg = getmsg(&gCharacterEditorMessageList, &gCharacterEditorMessageListItem, 152);
++    }
+     fontDrawText(gPerkDialogWindowBuffer + PERK_WINDOW_WIDTH * 16 + 49, msg, PERK_WINDOW_WIDTH, PERK_WINDOW_WIDTH, COLOR_DARK_YELLOW);
+ 
+     // DONE
+@@ -6446,7 +6457,7 @@ static int perkDialogDrawPerks()
+     fontSetCurrent(101);
+ 
+     Perk perks[PERK_COUNT];
+-    int count = perkGetAvailablePerks(gDude, characterEditorGetPerkSelectionLevel(), perks);
++    int count = sfallPerksAreRealPerksHidden() ? 0 : perkGetAvailablePerks(gDude, characterEditorGetPerkSelectionLevel(), perks);
+ 
+     for (int index = 0; index < count; index++) {
+         gPerkDialogOptionList[index].value = perks[index];
 diff --git a/src/combat.cc b/src/combat.cc
-index 105ada4..d779d4d 100644
+index 105ada4..03f1eb7 100644
 --- a/src/combat.cc
 +++ b/src/combat.cc
-@@ -1,5 +1,6 @@
+@@ -1,10 +1,13 @@
  #include "combat.h"
  
 +#include "pad.h"
  #include <limits.h>
  #include <stdio.h>
  #include <string.h>
-@@ -3282,6 +3283,7 @@ static int _combat_input()
+ 
+ #include <algorithm>
++#include <unordered_map>
++#include <utility>
+ 
+ #include "actions.h"
+ #include "animation.h"
+@@ -3282,6 +3285,7 @@ static int _combat_input()
          }
  
          int keyCode = inputGetInput();
@@ -534,7 +631,7 @@ index 105ada4..d779d4d 100644
  
          // SFALL: CombatLoopHook.
          sfall_gl_scr_process_main();
-@@ -3600,6 +3602,9 @@ void _combat(CombatStartData* csd)
+@@ -3600,6 +3604,9 @@ void _combat(CombatStartData* csd)
          || (csd->defender == nullptr || csd->defender->elevation == gElevation)) {
          bool wasInCombat = isInCombat();
  
@@ -544,7 +641,48 @@ index 105ada4..d779d4d 100644
          _combat_begin(nullptr);
  
          int curIndex;
-@@ -5115,6 +5120,7 @@ static void _damage_object(Object* target, int damage, bool animated, int hitUni
+@@ -4583,6 +4590,19 @@ int _determine_to_hit_from_tile(Object* attacker, int tile, Object* defender, Hi
+ 
+ // determine_to_hit
+ // 0x4243A8
++// SFALL: set_critter_hit_chance_mod, the most and a bonus for one critter.
++static std::unordered_map<int, std::pair<int, int>> hitChanceModifiers;
++
++void combatSetHitChanceModifier(Object* critter, int max, int mod)
++{
++    hitChanceModifiers[critter->id] = { std::min(max, 95), mod };
++}
++
++void combatResetHitChanceModifiers()
++{
++    hitChanceModifiers.clear();
++}
++
+ static int attackDetermineToHit(Object* attacker, int tile, Object* defender, HitLocation hitLocation, HitMode hitMode, bool useDistance)
+ {
+     Object* weapon = critterGetWeaponForHitMode(attacker, hitMode);
+@@ -4760,9 +4780,18 @@ static int attackDetermineToHit(Object* attacker, int tile, Object* defender, Hi
+         }
+     }
+ 
++    int toHitMax = 95;
++    if (!hitChanceModifiers.empty()) {
++        auto it = hitChanceModifiers.find(attacker->id);
++        if (it != hitChanceModifiers.end()) {
++            toHitMax = it->second.first;
++            toHit += it->second.second;
++        }
++    }
++
+     int toHitUncapped = toHit;
+-    if (toHit > 95) {
+-        toHit = 95;
++    if (toHit > toHitMax) {
++        toHit = toHitMax;
+     }
+ 
+     if (toHit < -100) {
+@@ -5115,6 +5144,7 @@ static void _damage_object(Object* target, int damage, bool animated, int hitUni
          return;
      }
  
@@ -552,7 +690,7 @@ index 105ada4..d779d4d 100644
      critterAdjustHitPoints(target, -damage);
  
      if (target == gDude) {
-@@ -6097,6 +6103,17 @@ bool _combat_to_hit(Object* target, int* accuracy, MeleeApproach* approach)
+@@ -6097,6 +6127,17 @@ bool _combat_to_hit(Object* target, int* accuracy, MeleeApproach* approach)
  }
  
  // 0x4267CC
@@ -570,7 +708,7 @@ index 105ada4..d779d4d 100644
  void _combat_attack_this(Object* target, bool allowMeleeApproach)
  {
      if (target == nullptr || (gCombatState & COMBAT_STATE_PLAYER_TURN) == 0) {
-@@ -6132,12 +6149,20 @@ void _combat_attack_this(Object* target, bool allowMeleeApproach)
+@@ -6132,12 +6173,20 @@ void _combat_attack_this(Object* target, bool allowMeleeApproach)
          return;
      }
      case COMBAT_BAD_SHOT_OUT_OF_RANGE:
@@ -591,6 +729,34 @@ index 105ada4..d779d4d 100644
          messageListItem.num = 100; // You need %d action points.
          if (messageListGetItem(&gCombatMessageList, &messageListItem)) {
              int actionPointsRequired = hasApproach
+diff --git a/src/combat.h b/src/combat.h
+index 1ac9935..357ae66 100644
+--- a/src/combat.h
++++ b/src/combat.h
+@@ -99,6 +99,9 @@ static inline bool isUnarmedHitMode(HitMode hitMode)
+         || (hitMode >= FIRST_ADVANCED_UNARMED_HIT_MODE && hitMode <= LAST_ADVANCED_UNARMED_HIT_MODE);
+ }
+ 
++void combatSetHitChanceModifier(Object* critter, int max, int mod);
++void combatResetHitChanceModifiers();
++
+ } // namespace fallout
+ 
+ #endif /* COMBAT_H */
+diff --git a/src/debug.cc b/src/debug.cc
+index 85c6fed..a3b541d 100644
+--- a/src/debug.cc
++++ b/src/debug.cc
+@@ -174,6 +174,9 @@ int debugPrint(const char* format, ...)
+     }
+     va_end(args);
+ 
++#ifdef PAD_TOUR
++    { std::string t(string); for (char& c : t) if (c == '\n') c = ' '; printf("D %s\n", t.c_str()); }
++#endif
+     int rc;
+     if (gDebugPrintProc != nullptr) {
+         rc = gDebugPrintProc(string);
 diff --git a/src/display_monitor.cc b/src/display_monitor.cc
 index b613310..0154cc9 100644
 --- a/src/display_monitor.cc
@@ -612,10 +778,18 @@ index b613310..0154cc9 100644
      // SFALL
      consoleFileAddMessage(str);
 diff --git a/src/game.cc b/src/game.cc
-index a1663fb..3f83b91 100644
+index a1663fb..7fd92db 100644
 --- a/src/game.cc
 +++ b/src/game.cc
-@@ -1445,6 +1445,10 @@ static int gameDbInit()
+@@ -1115,6 +1115,7 @@ int globalVarsRead(const char* path, const char* section, int* variablesListLeng
+             exit(1);
+         }
+ 
++        (*variablesListPtr)[*variablesListLengthPtr - 1] = 0;
+         char* equals = strchr(string, '=');
+         if (equals != nullptr) {
+             sscanf(equals + 1, "%d", *variablesListPtr + *variablesListLengthPtr - 1);
+@@ -1445,6 +1446,10 @@ static int gameDbInit()
      }
  
      const char* highResPatchDatPath = settings.system.f2_res_dat_path.c_str();
@@ -626,7 +800,7 @@ index a1663fb..3f83b91 100644
      if (*highResPatchDatPath != '\0' && compat_access(highResPatchDatPath, 0) == 0) {
          debugPrint("Loading HRP data mod: %s\n", highResPatchDatPath);
          dbOpen(highResPatchDatPath);
-@@ -1468,6 +1472,11 @@ static int gameDbInit()
+@@ -1468,6 +1473,11 @@ static int gameDbInit()
          dbOpen(filename);
      }
  
@@ -914,6 +1088,27 @@ index 48b4deb..bbfda26 100644
          if (handleVideoEvent(e)) {
              continue;
          }
+diff --git a/src/interpreter_extra.cc b/src/interpreter_extra.cc
+index 8e09079..18c3ad5 100644
+--- a/src/interpreter_extra.cc
++++ b/src/interpreter_extra.cc
+@@ -1183,7 +1183,7 @@ static void opGetMapVar(Program* program)
+     ProgramValue value;
+     if (mapGetGlobalVar(data, value) == -1) {
+         value.opcode = VALUE_TYPE_INT;
+-        value.integerValue = -1;
++        value.integerValue = 0; // as in the original
+     }
+ 
+     programStackPushValue(program, value);
+@@ -2352,6 +2352,7 @@ static void opKillCritter(Program* program)
+ 
+     reg_anim_clear(object);
+     _combat_delete_critter(object);
++    if (getenv("PAD_SHOTS") != nullptr) printf("pad: %s kills %s at %d\n", program->name, objectGetName(object), object->tile);
+     critterKill(object, deathFrame, 1);
+ 
+     program->flags &= ~PROGRAM_FLAG_CHILD_CALL;
 diff --git a/src/inventory.cc b/src/inventory.cc
 index e047fec..e9763cd 100644
 --- a/src/inventory.cc
@@ -1732,6 +1927,59 @@ index 94f1453..08bc165 100644
      const FrmId frmId = FrmId(object);
      ObjectType type = frmId.objectType();
      if (artIsObjectTypeHidden(type)) {
+diff --git a/src/perk.cc b/src/perk.cc
+index 0bb1f2f..5df202c 100644
+--- a/src/perk.cc
++++ b/src/perk.cc
+@@ -500,6 +500,14 @@ static PerkRankData* perkGetRankData(Object* critter)
+ }
+ 
+ // 0x49680C perk_can_add
++// SFALL: set_perk_level_mod makes perks come earlier or later.
++static int perkLevelModifier = 0;
++
++void perkSetLevelModifier(int levels)
++{
++    perkLevelModifier = std::clamp(levels, -25, 25);
++}
++
+ static bool perkCanAddAtLevel(Object* critter, Perk perk, int level)
+ {
+     if (!perkIsValid(perk)) {
+@@ -518,7 +526,7 @@ static bool perkCanAddAtLevel(Object* critter, Perk perk, int level)
+     }
+ 
+     if (critter == gDude) {
+-        if (level < perkDescription->minLevel) {
++        if (level + perkLevelModifier < perkDescription->minLevel) {
+             return false;
+         }
+ 
+@@ -705,6 +713,11 @@ int perkRemove(Object* critter, Perk perk)
+     return 0;
+ }
+ 
++bool perkIsAvailable(Object* critter, Perk perk)
++{
++    return perkCanAddAtLevel(critter, perk, pcGetStat(PC_STAT_LEVEL));
++}
++
+ // Returns perks available to pick.
+ //
+ // 0x496B44 perk_make_list
+diff --git a/src/perk.h b/src/perk.h
+index 844d5ff..17aec5d 100644
+--- a/src/perk.h
++++ b/src/perk.h
+@@ -38,6 +38,8 @@ int perkAdd(Object* critter, Perk perk);
+ int perkAddAtLevel(Object* critter, Perk perk, int level);
+ int perkAddForce(Object* critter, Perk perk);
+ int perkRemove(Object* critter, Perk perk);
++void perkSetLevelModifier(int levels);
++bool perkIsAvailable(Object* critter, Perk perk);
+ int perkGetAvailablePerks(Object* critter, int level, Perk* perks);
+ int perkGetRank(Object* critter, Perk perk);
+ char* perkGetName(Perk perk);
 diff --git a/src/sfall_arrays.cc b/src/sfall_arrays.cc
 index da57b3d..b7e60e3 100644
 --- a/src/sfall_arrays.cc
@@ -1746,6 +1994,635 @@ index da57b3d..b7e60e3 100644
      if (count <= 0) return true;
      if (count > ARRAY_MAX_SIZE) return false; // sanity bound against corrupt data
  
+diff --git a/src/sfall_callbacks.cc b/src/sfall_callbacks.cc
+index b968c7a..3fa9402 100644
+--- a/src/sfall_callbacks.cc
++++ b/src/sfall_callbacks.cc
+@@ -7,6 +7,7 @@
+ #include "game_dialog.h"
+ #include "interface.h"
+ #include "inventory.h"
++#include "perk.h"
+ #include "reaction.h"
+ #include "script_sound.h"
+ #include "sfall_filesystem.h"
+@@ -50,6 +51,9 @@ void sfallOnGameReset()
+     sfallFileSystemReset();
+     sfallObjectNameReset();
+     sfallPerksReset();
++    pcResetSfallModifiers();
++    perkSetLevelModifier(0);
++    combatResetHitChanceModifiers();
+     statResetUnspentApBonuses();
+     return;
+ }
+diff --git a/src/sfall_global_scripts.cc b/src/sfall_global_scripts.cc
+index 78c5f2a..e0fb56e 100644
+--- a/src/sfall_global_scripts.cc
++++ b/src/sfall_global_scripts.cc
+@@ -14,6 +14,7 @@
+ #include "platform_compat.h"
+ #include "scripts.h"
+ #include "sfall_config.h"
++#include "sfall_script_hooks.h"
+ 
+ namespace fallout {
+ 
+@@ -46,6 +47,7 @@ using GlobalScriptTimers = std::map<std::pair<unsigned int, std::uint64_t>, Glob
+ 
+ struct GlobalScriptsState {
+     std::vector<std::string> paths;
++    std::vector<std::pair<std::string, HookType>> hookPaths;
+     std::vector<GlobalScript> globalScripts;
+     GlobalScriptTimers timers;
+     GlobalScriptTimers deferredTimers;
+@@ -54,6 +56,7 @@ struct GlobalScriptsState {
+ };
+ 
+ static GlobalScriptsState* state = nullptr;
++static bool hookScriptStarting = false;
+ 
+ static bool sfall_gl_scr_is_game_script(const char* fileName)
+ {
+@@ -89,6 +92,12 @@ bool sfall_gl_scr_init()
+                 continue;
+             }
+ 
++            // Olympus 2207 warns that the screen is too small for it and offers
++            // to go back to the main menu. Here the picture always fits.
++            if (compat_strnicmp(files[index], "gl_checkres.", 12) == 0) {
++                continue;
++            }
++
+             char path[COMPAT_MAX_PATH];
+             snprintf(path, sizeof(path), "%s\\%s", dir, files[index]);
+             state->paths.push_back(std::string { path });
+@@ -99,6 +108,40 @@ bool sfall_gl_scr_init()
+ 
+     std::sort(state->paths.begin(), state->paths.end());
+ 
++    // Older mods bring one script per hook, known by its name. It runs from
++    // the top each time.
++    static const struct {
++        const char* name;
++        HookType type;
++    } hookScripts[] = {
++        { "hs_tohit", HOOK_TOHIT },
++        { "hs_afterhitroll", HOOK_AFTERHITROLL },
++        { "hs_calcapcost", HOOK_CALCAPCOST },
++        { "hs_combatdamage", HOOK_COMBATDAMAGE },
++        { "hs_ondeath", HOOK_ONDEATH },
++        { "hs_useobjon", HOOK_USEOBJON },
++        { "hs_removeinvenobj", HOOK_REMOVEINVENOBJ },
++        { "hs_barterprice", HOOK_BARTERPRICE },
++        { "hs_movecost", HOOK_MOVECOST },
++        { "hs_itemdamage", HOOK_ITEMDAMAGE },
++        { "hs_ammocost", HOOK_AMMOCOST },
++        { "hs_useobj", HOOK_USEOBJ },
++        { "hs_keypress", HOOK_KEYPRESS },
++        { "hs_mouseclick", HOOK_MOUSECLICK },
++        { "hs_useskill", HOOK_USESKILL },
++        { "hs_steal", HOOK_STEAL },
++        { "hs_withinperception", HOOK_WITHINPERCEPTION },
++        { "hs_inventorymove", HOOK_INVENTORYMOVE },
++        { "hs_invenwield", HOOK_INVENWIELD },
++    };
++    for (const auto& hook : hookScripts) {
++        std::string path = std::string(dir) + "\\" + hook.name + ".int";
++        int size;
++        if (dbGetFileSize(path.c_str(), &size) == 0) {
++            state->hookPaths.emplace_back(path, hook.type);
++        }
++    }
++
+     return true;
+ }
+ 
+@@ -139,9 +182,36 @@ void sfall_gl_scr_exec_start_proc()
+         }
+     }
+ 
++    for (const auto& [path, type] : state->hookPaths) {
++        Program* program = programCreateByPath(path.c_str());
++        if (program == nullptr) {
++            continue;
++        }
++        scriptDetachedContextRegister(program, DetachedScriptOwnerKind::GlobalScript);
++
++        GlobalScript scr;
++        scr.program = program;
++        std::fill(std::begin(scr.procs), std::end(scr.procs), -1);
++        state->globalScripts.push_back(std::move(scr));
++
++        hookScriptStarting = true;
++        programInterpret(program, -1);
++        hookScriptStarting = false;
++
++        int start = programFindProcedure(program, gScriptProcNames[SCRIPT_PROC_START]);
++        if (start > 0) {
++            scriptHooksRegister(program, type, start);
++        }
++    }
++
+     tickersAdd(sfall_gl_scr_process_input);
+ }
+ 
++bool sfall_gl_scr_is_hook_script_starting()
++{
++    return hookScriptStarting;
++}
++
+ void sfall_gl_scr_remove_all()
+ {
+     tickersRemove(sfall_gl_scr_process_input);
+diff --git a/src/sfall_global_scripts.h b/src/sfall_global_scripts.h
+index 37c82a2..c6a2abf 100644
+--- a/src/sfall_global_scripts.h
++++ b/src/sfall_global_scripts.h
+@@ -12,6 +12,8 @@ bool sfall_gl_scr_init();
+ void sfall_gl_scr_reset();
+ void sfall_gl_scr_exit();
+ void sfall_gl_scr_exec_start_proc();
++// What init_hook() tells a hook script: whether it is only being loaded.
++bool sfall_gl_scr_is_hook_script_starting();
+ void sfall_gl_scr_remove_all();
+ void sfall_gl_scr_exec_map_update_scripts(ScriptProc proc);
+ void sfall_gl_scr_process_main();
+diff --git a/src/sfall_opcodes.cc b/src/sfall_opcodes.cc
+index 0371484..100ae2d 100644
+--- a/src/sfall_opcodes.cc
++++ b/src/sfall_opcodes.cc
+@@ -140,6 +140,40 @@ static void op_read_byte(Program* program)
+     programStackPushInteger(program, value);
+ }
+ 
++// Fallout: Resurrection's perks write the hero's skill points straight into the
++// memory of the original program. Other places there have no counterpart here.
++static int* scriptMemorySkill(int addr)
++{
++    constexpr int kDudeProtoSkills = 0x51C4AC;
++    int offset = addr - kDudeProtoSkills;
++    Proto* proto;
++    if (offset < 0 || offset % 4 != 0 || offset / 4 >= SKILL_COUNT || protoGetProto(ProtoId(gDude), &proto) == -1) {
++        return nullptr;
++    }
++    return &proto->critter.data.skills[offset / 4];
++}
++
++static void op_read_int(Program* program)
++{
++    int addr = programStackPopInteger(program);
++    int* value = scriptMemorySkill(addr);
++    if (value == nullptr) {
++        programFatalError("read_int at 0x%x is not supported", addr);
++    }
++    programStackPushInteger(program, *value);
++}
++
++static void op_write_int(Program* program)
++{
++    int value = programStackPopInteger(program);
++    int addr = programStackPopInteger(program);
++    int* target = scriptMemorySkill(addr);
++    if (target == nullptr) {
++        programFatalError("write_int at 0x%x is not supported", addr);
++    }
++    *target = value;
++}
++
+ static bool validateScriptStatArguments(const char* opcode, Object* critter, const ProgramValue& stat)
+ {
+     if (ProtoId(critter).objectType() != OBJ_TYPE_CRITTER) {
+@@ -2176,9 +2210,7 @@ static void op_set_selectable_perk(Program* program)
+ static void op_perk_add_mode(Program* program)
+ {
+     int mode = programStackPopInteger(program);
+-    if (mode != 2) {
+-        programPrintError("perk_add_mode: only mode 2 is supported");
+-    }
++    sfallPerksSetAddMode(mode);
+ }
+ 
+ static void op_set_fake_trait(Program* program)
+@@ -2188,7 +2220,113 @@ static void op_set_fake_trait(Program* program)
+     int active = programStackPopInteger(program);
+     char* name = programStackPopString(program);
+ 
+-    programPrintError("set_fake_trait: not implemented!");
++    sfallPerksSetFakeTrait(name, active, image, desc);
++}
++
++static void op_has_fake_trait(Program* program)
++{
++    programStackPushInteger(program, sfallPerksHasFakeTrait(programStackPopString(program)) ? 1 : 0);
++}
++
++static void op_set_perkbox_title(Program* program)
++{
++    sfallPerksSetBoxTitle(programStackPopString(program));
++}
++
++static void op_hide_real_perks(Program* program)
++{
++    sfallPerksHideRealPerks(true);
++}
++
++static void op_show_real_perks(Program* program)
++{
++    sfallPerksHideRealPerks(false);
++}
++
++static void op_clear_selectable_perks(Program* program)
++{
++    sfallPerksClearSelectable();
++}
++
++static void op_get_kill_counter(Program* program)
++{
++    int type = programStackPopInteger(program);
++    programStackPushInteger(program, type >= 0 && type < KILL_TYPE_DEFAULT_COUNT ? killsGetByType(static_cast<KillType>(type)) : 0);
++}
++
++static void op_get_perk_available(Program* program)
++{
++    Perk perk = static_cast<Perk>(programStackPopInteger(program));
++    programStackPushInteger(program, perkIsAvailable(gDude, perk) ? 1 : 0);
++}
++
++static void op_set_xp_mod(Program* program)
++{
++    pcSetExperienceModifier(programStackPopInteger(program));
++}
++
++static void op_set_perk_level_mod(Program* program)
++{
++    perkSetLevelModifier(programStackPopInteger(program));
++}
++
++static void op_set_hp_per_level_mod(Program* program)
++{
++    pcSetHitPointsPerLevelModifier(programStackPopInteger(program));
++}
++
++static void op_set_critter_hit_chance_mod(Program* program)
++{
++    int mod = programStackPopInteger(program);
++    int max = programStackPopInteger(program);
++    Object* critter = static_cast<Object*>(programStackPopPointer(program));
++    if (critter != nullptr) {
++        combatSetHitChanceModifier(critter, max, mod);
++    }
++}
++
++static void op_init_hook(Program* program)
++{
++    programStackPushInteger(program, sfall_gl_scr_is_hook_script_starting() ? 1 : 0);
++}
++
++// Shaders only change colors on the screen and there are none here. The
++// scripts that ask for them go on without.
++static void op_graphics_funcs_available(Program* program)
++{
++    programStackPushInteger(program, 0);
++}
++
++static void op_load_shader(Program* program)
++{
++    programStackPopString(program);
++    programStackPushInteger(program, -1);
++}
++
++static void op_shader_id(Program* program)
++{
++    programStackPopInteger(program);
++}
++
++static void op_shader_param(Program* program)
++{
++    programStackPopValue(program);
++    programStackPopValue(program);
++    programStackPopValue(program);
++}
++
++static void op_set_shader_vector(Program* program)
++{
++    for (int index = 0; index < 6; index++) {
++        programStackPopValue(program);
++    }
++}
++
++static void op_get_shader_texture(Program* program)
++{
++    programStackPopInteger(program);
++    programStackPopInteger(program);
++    programStackPushInteger(program, -1);
+ }
+ 
+ static void op_show_iface_tag(Program* program)
+@@ -2421,6 +2559,8 @@ void sfallOpcodesInit()
+     // We can potentially special case some of them, but we should try to avoid that.
+     // 0x8156 - int   read_byte(int address)
+     interpreterRegisterOpcode(0x8156, op_read_byte);
++    interpreterRegisterOpcode(0x8158, op_read_int);
++    interpreterRegisterOpcode(0x81D1, op_write_int);
+     // 0x8157 - int   read_short(int address)
+     // 0x8158 - int   read_int(int address)
+     // 0x8159 - string read_string(int address)
+@@ -2702,6 +2842,31 @@ void sfallOpcodesInit()
+     interpreterRegisterOpcode(0x81BC, op_set_fake_trait);
+     // 0x81bd - void set_selectable_perk(string name, int active, int image, string desc)
+     interpreterRegisterOpcode(0x81BD, op_set_selectable_perk);
++    interpreterRegisterOpcode(0x81BE, op_set_perkbox_title);
++    interpreterRegisterOpcode(0x81BF, op_hide_real_perks);
++    interpreterRegisterOpcode(0x81C0, op_show_real_perks);
++    interpreterRegisterOpcode(0x81C2, op_has_fake_trait);
++    interpreterRegisterOpcode(0x81C4, op_clear_selectable_perks);
++    interpreterRegisterOpcode(0x818C, op_get_kill_counter);
++    interpreterRegisterOpcode(0x8190, op_get_perk_available);
++    interpreterRegisterOpcode(0x81AA, op_set_xp_mod);
++    interpreterRegisterOpcode(0x81AB, op_set_perk_level_mod);
++    interpreterRegisterOpcode(0x81C5, op_set_critter_hit_chance_mod);
++    interpreterRegisterOpcode(0x81CE, op_set_hp_per_level_mod);
++    interpreterRegisterOpcode(0x81EA, op_init_hook);
++    interpreterRegisterOpcode(0x8165, op_graphics_funcs_available);
++    interpreterRegisterOpcode(0x8166, op_load_shader);
++    interpreterRegisterOpcode(0x8167, op_shader_id);
++    interpreterRegisterOpcode(0x8168, op_shader_id);
++    interpreterRegisterOpcode(0x8169, op_shader_id);
++    interpreterRegisterOpcode(0x816D, op_shader_param);
++    interpreterRegisterOpcode(0x816E, op_shader_param);
++    interpreterRegisterOpcode(0x816F, op_set_shader_vector);
++    interpreterRegisterOpcode(0x81AD, op_graphics_funcs_available);
++    interpreterRegisterOpcode(0x81AE, op_shader_id);
++    interpreterRegisterOpcode(0x81B0, op_shader_id);
++    interpreterRegisterOpcode(0x81B1, op_get_shader_texture);
++    interpreterRegisterOpcode(0x81B2, op_shader_param);
+     // 0x81be - void set_perkbox_title(string title)
+     // 0x81bf - void hide_real_perks()
+     // 0x81c0 - void show_real_perks()
+diff --git a/src/sfall_perks.cc b/src/sfall_perks.cc
+index 58e3c2f..569d54b 100644
+--- a/src/sfall_perks.cc
++++ b/src/sfall_perks.cc
+@@ -8,13 +8,23 @@
+ 
+ namespace fallout {
+ 
+-// Keep all three collections, including currently unsupported traits and NPC
+-// entries, so loading/saving does not discard sfall save data.
++// Keep all three collections, including currently unsupported NPC entries, so loading/saving does not discard sfall save data.
+ static std::array<std::vector<SfallFakePerk>, 3> collections;
++static constexpr size_t ownedTraitsIndex = 0;
+ static constexpr size_t ownedPerksIndex = 1;
+ static constexpr size_t selectablePerksIndex = 2;
+ static constexpr size_t fakePerkRecordSize = 1096;
+-static std::vector<std::string> selectedPerkNames;
++// What was picked since the character screen opened, and where it went.
++static std::vector<std::pair<size_t, std::string>> selectedPerkNames;
++
++// The mode flags of perk_add_mode.
++static constexpr int addToTraits = 1;
++static constexpr int addToPerks = 2;
++static constexpr int removeFromList = 4;
++
++static int addMode = addToPerks;
++static bool realPerksHidden = false;
++static std::string boxTitle;
+ 
+ static uint32_t readLittleEndian(const unsigned char* bytes)
+ {
+@@ -37,6 +47,7 @@ void sfallPerksReset()
+         collection.clear();
+     }
+     selectedPerkNames.clear();
++    sfallPerksClearSelectable();
+ }
+ 
+ static void setFakePerk(std::vector<SfallFakePerk>& perks, const char* name, int rank, int image, const char* description)
+@@ -74,14 +85,61 @@ void sfallPerksSetFakePerk(const char* name, int rank, int image, const char* de
+     setFakePerk(collections[ownedPerksIndex], name, std::min(rank, 100), image, description);
+ }
+ 
++void sfallPerksSetFakeTrait(const char* name, int active, int image, const char* description)
++{
++    setFakePerk(collections[ownedTraitsIndex], name, std::min(active, 1), image, description);
++}
++
++void sfallPerksSetAddMode(int mode)
++{
++    addMode = mode;
++}
++
++void sfallPerksHideRealPerks(bool hide)
++{
++    realPerksHidden = hide;
++}
++
++bool sfallPerksAreRealPerksHidden()
++{
++    return realPerksHidden;
++}
++
++void sfallPerksSetBoxTitle(const char* title)
++{
++    boxTitle = title != nullptr ? title : "";
++}
++
++const char* sfallPerksGetBoxTitle()
++{
++    return boxTitle.empty() ? nullptr : boxTitle.c_str();
++}
++
++// Back to the usual list: none but the game's own perks.
++void sfallPerksClearSelectable()
++{
++    collections[selectablePerksIndex].clear();
++    addMode = addToPerks;
++    realPerksHidden = false;
++    boxTitle.clear();
++}
++
+ void sfallPerksSetSelectablePerk(const char* name, int active, int image, const char* description)
+ {
+     setFakePerk(collections[selectablePerksIndex], name, std::min(active, 1), image, description);
+ }
+ 
+-const std::vector<SfallFakePerk>& sfallPerksGetSelectablePerks()
++std::vector<SfallFakePerk> sfallPerksGetSelectablePerks()
+ {
+-    return collections[selectablePerksIndex];
++    std::vector<SfallFakePerk> list = collections[selectablePerksIndex];
++    if ((addMode & addToTraits) != 0 && (addMode & addToPerks) == 0) {
++        // A trait can be had once.
++        list.erase(std::remove_if(list.begin(), list.end(), [](const SfallFakePerk& perk) {
++            return perk.ownerId == 0 && sfallPerksHasFakeTrait(perk.name.data());
++        }),
++            list.end());
++    }
++    return list;
+ }
+ 
+ void sfallPerksBeginSelection()
+@@ -89,19 +147,16 @@ void sfallPerksBeginSelection()
+     selectedPerkNames.clear();
+ }
+ 
+-bool sfallPerksSelectPerk(const SfallFakePerk& perk)
++static bool addSelected(size_t index, const SfallFakePerk& perk)
+ {
+-    if (perk.ownerId != 0) {
+-        return false;
+-    }
+-    auto& perks = collections[ownedPerksIndex];
++    auto& perks = collections[index];
+     auto it = std::find_if(perks.begin(), perks.end(), [&perk](const SfallFakePerk& owned) {
+         return owned.ownerId == perk.ownerId && strcmp(owned.name.data(), perk.name.data()) == 0;
+     });
+     if (it != perks.end() && it->rank == std::numeric_limits<int32_t>::max()) {
+         return false;
+     }
+-    selectedPerkNames.emplace_back(perk.name.data());
++    selectedPerkNames.emplace_back(index, perk.name.data());
+     if (it != perks.end()) {
+         it->rank++;
+     } else {
+@@ -111,13 +166,31 @@ bool sfallPerksSelectPerk(const SfallFakePerk& perk)
+     return true;
+ }
+ 
++bool sfallPerksSelectPerk(const SfallFakePerk& perk)
++{
++    if (perk.ownerId != 0) {
++        return false;
++    }
++    bool added = false;
++    if ((addMode & addToTraits) != 0) {
++        added = addSelected(ownedTraitsIndex, perk) || added;
++    }
++    if ((addMode & addToPerks) != 0) {
++        added = addSelected(ownedPerksIndex, perk) || added;
++    }
++    if (added && (addMode & removeFromList) != 0) {
++        setFakePerk(collections[selectablePerksIndex], perk.name.data(), 0, 0, "");
++    }
++    return added;
++}
++
+ void sfallPerksEndSelection(bool accepted)
+ {
+     if (!accepted) {
+-        auto& perks = collections[ownedPerksIndex];
+         for (auto selected = selectedPerkNames.rbegin(); selected != selectedPerkNames.rend(); ++selected) {
++            auto& perks = collections[selected->first];
+             auto it = std::find_if(perks.begin(), perks.end(), [&selected](const SfallFakePerk& owned) {
+-                return owned.ownerId == 0 && *selected == owned.name.data();
++                return owned.ownerId == 0 && selected->second == owned.name.data();
+             });
+             if (it != perks.end() && --it->rank == 0) {
+                 perks.erase(it);
+@@ -139,6 +212,21 @@ int sfallPerksGetFakePerkRank(const char* name)
+     return 0;
+ }
+ 
++bool sfallPerksHasFakeTrait(const char* name)
++{
++    for (const auto& trait : collections[ownedTraitsIndex]) {
++        if (name != nullptr && trait.ownerId == 0 && strcmp(trait.name.data(), name) == 0) {
++            return trait.rank != 0;
++        }
++    }
++    return false;
++}
++
++const std::vector<SfallFakePerk>& sfallPerksGetFakeTraits()
++{
++    return collections[ownedTraitsIndex];
++}
++
+ const std::vector<SfallFakePerk>& sfallPerksGetFakePerks()
+ {
+     return collections[ownedPerksIndex];
+diff --git a/src/sfall_perks.h b/src/sfall_perks.h
+index 101190c..41657b0 100644
+--- a/src/sfall_perks.h
++++ b/src/sfall_perks.h
+@@ -24,7 +24,16 @@ void sfallPerksSetFakePerk(const char* name, int rank, int image, const char* de
+ int sfallPerksGetFakePerkRank(const char* name);
+ const std::vector<SfallFakePerk>& sfallPerksGetFakePerks();
+ void sfallPerksSetSelectablePerk(const char* name, int active, int image, const char* description);
+-const std::vector<SfallFakePerk>& sfallPerksGetSelectablePerks();
++std::vector<SfallFakePerk> sfallPerksGetSelectablePerks();
++void sfallPerksClearSelectable();
++void sfallPerksSetAddMode(int mode);
++void sfallPerksHideRealPerks(bool hide);
++bool sfallPerksAreRealPerksHidden();
++void sfallPerksSetBoxTitle(const char* title);
++const char* sfallPerksGetBoxTitle();
++void sfallPerksSetFakeTrait(const char* name, int active, int image, const char* description);
++bool sfallPerksHasFakeTrait(const char* name);
++const std::vector<SfallFakePerk>& sfallPerksGetFakeTraits();
+ // Selections remain provisional until the character screen is accepted.
+ void sfallPerksBeginSelection();
+ bool sfallPerksSelectPerk(const SfallFakePerk& perk);
+diff --git a/src/stat.cc b/src/stat.cc
+index 50d14c3..dfb91c3 100644
+--- a/src/stat.cc
++++ b/src/stat.cc
+@@ -1237,9 +1237,29 @@ Roll statRoll(Object* critter, Stat stat, int modifier, int* howMuch)
+     return Roll::Failure;
+ }
+ 
++// SFALL: What scripts change with set_hp_per_level_mod and set_xp_mod.
++static int hitPointsPerLevelModifier = 2;
++static int experienceModifier = 100;
++
++void pcSetHitPointsPerLevelModifier(int value)
++{
++    hitPointsPerLevelModifier = value;
++}
++
++void pcSetExperienceModifier(int percentage)
++{
++    experienceModifier = std::clamp(percentage, 0, 1000);
++}
++
++void pcResetSfallModifiers()
++{
++    hitPointsPerLevelModifier = 2;
++    experienceModifier = 100;
++}
++
+ static std::int64_t pcGetHitPointsPerLevel()
+ {
+-    return critterGetAdjustedBaseStat(gDude, STAT_ENDURANCE) / 2 + 2
++    return critterGetAdjustedBaseStat(gDude, STAT_ENDURANCE) / 2 + hitPointsPerLevelModifier
+         + static_cast<std::int64_t>(perkGetRank(gDude, PERK_LIFEGIVER)) * perkGetLifegiverBonus();
+ }
+ 
+@@ -1253,6 +1273,9 @@ int pcAddExperience(int xp, int* xpGained)
+ int pcAddExperienceWithOptions(int xp, bool doParty, int* xpGained)
+ {
+     int oldXp = gPcStatValues[PC_STAT_EXPERIENCE];
++    if (experienceModifier != 100) {
++        xp = static_cast<int>(static_cast<std::int64_t>(xp) * experienceModifier / 100);
++    }
+ 
+     int newXp = gPcStatValues[PC_STAT_EXPERIENCE];
+     newXp += xp;
+diff --git a/src/stat.h b/src/stat.h
+index 4b9c5fa..b56d362 100644
+--- a/src/stat.h
++++ b/src/stat.h
+@@ -62,6 +62,9 @@ char* pcStatGetName(PcStat pcStat);
+ char* pcStatGetDescription(PcStat pcStat);
+ SkillDexFrmId statGetFrmId(Stat stat);
+ Roll statRoll(Object* critter, Stat stat, int modifier, int* howMuch);
++void pcSetHitPointsPerLevelModifier(int value);
++void pcSetExperienceModifier(int percentage);
++void pcResetSfallModifiers();
+ int pcAddExperience(int xp, int* xpGained = nullptr);
+ int pcAddExperienceWithOptions(int xp, bool doParty, int* xpGained = nullptr);
+ int pcSetExperience(int xp);
 diff --git a/src/svga.cc b/src/svga.cc
 index b41c167..5146048 100644
 --- a/src/svga.cc
@@ -2219,3 +3096,42 @@ index 689661a..282d9b9 100644
 +}
 +
  } // namespace fallout
+diff --git a/src/worldmap.cc b/src/worldmap.cc
+index 9aaabf8..68f8745 100644
+--- a/src/worldmap.cc
++++ b/src/worldmap.cc
+@@ -4194,7 +4194,11 @@ static int wmPartyFindCurSubTile()
+ // 0x4C0C00 wmFindCurSubTileFromPos
+ static int wmFindCurSubTileFromPos(int x, int y, SubtileInfo** subtilePtr)
+ {
++    x = std::max(x, 0);
++    y = std::max(y, 0);
+     int tileIndex = y / WM_TILE_HEIGHT * wmNumHorizontalTiles + x / WM_TILE_WIDTH % wmNumHorizontalTiles;
++    // Some mods keep places off the map until they are wanted.
++    tileIndex = std::clamp(tileIndex, 0, wmMaxTileNum - 1);
+     TileInfo* tile = &(wmTileInfoList[tileIndex]);
+ 
+     int column = y % WM_TILE_HEIGHT / WM_SUBTILE_SIZE;
+@@ -4209,7 +4213,11 @@ static int wmFindCurSubTileFromPos(int x, int y, SubtileInfo** subtilePtr)
+ // 0x4C0CA8 wmFindCurTileFromPos
+ static int wmFindCurTileFromPos(int x, int y, TileInfo** tilePtr)
+ {
++    x = std::max(x, 0);
++    y = std::max(y, 0);
+     int tileIndex = y / WM_TILE_HEIGHT * wmNumHorizontalTiles + x / WM_TILE_WIDTH % wmNumHorizontalTiles;
++    // Some mods keep places off the map until they are wanted.
++    tileIndex = std::clamp(tileIndex, 0, wmMaxTileNum - 1);
+     *tilePtr = &(wmTileInfoList[tileIndex]);
+ 
+     return 0;
+@@ -5794,6 +5802,10 @@ static int wmMarkSubTileOffsetVisitedFunc(int tile, int subtileX, int subtileY,
+         actualTile -= wmNumHorizontalTiles;
+     }
+ 
++    if (actualTile < 0 || actualTile >= wmMaxTileNum) {
++        return -1;
++    }
++
+     tileInfo = &(wmTileInfoList[actualTile]);
+     subtileInfo = &(tileInfo->subtiles[actualSubtileY][actualSubtileX]);
+     if (subtileState != SUBTILE_STATE_KNOWN || subtileInfo->state == SUBTILE_STATE_UNKNOWN) {

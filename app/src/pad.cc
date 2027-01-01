@@ -1494,7 +1494,7 @@ namespace {
             SDL_zero(event);
             event.type = a > 0 ? SDL_APP_DIDENTERFOREGROUND : SDL_APP_WILLENTERBACKGROUND;
             SDL_PushEvent(&event);
-        } else if (strcmp(word, "give") == 0 || strcmp(word, "travel") == 0 || strcmp(word, "bodies") == 0 || strcmp(word, "place") == 0 || strcmp(word, "hurt") == 0 || strcmp(word, "shop") == 0) {
+        } else if (strcmp(word, "give") == 0 || strcmp(word, "travel") == 0 || strcmp(word, "bodies") == 0 || strcmp(word, "place") == 0 || strcmp(word, "hurt") == 0 || strcmp(word, "shop") == 0 || strcmp(word, "who") == 0 || strcmp(word, "perk") == 0) {
             padHostTest(word, static_cast<int>(a), static_cast<int>(b));
         } else if (strcmp(word, "loot") == 0) {
             // A button of the loot window: loot 2; or a card: loot card 0 3

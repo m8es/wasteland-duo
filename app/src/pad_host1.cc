@@ -597,6 +597,17 @@ void padHostTest(const char* what, int a, int b)
             item_add_force(to, o, count);
         }
     };
+    if (strcmp(what, "who") == 0) {
+        int alive = 0, dead = 0;
+        for (Object* o = obj_find_first(); o != nullptr; o = obj_find_next()) {
+            if (FID_TYPE(o->fid) != OBJ_TYPE_CRITTER || o == obj_dude) continue;
+            (critter_is_dead(o) ? dead : alive)++;
+            if (a != 2) printf("pad: who %s at %d, level %d, %s, %d hp, results %x\n", object_name(o), o->tile, o->elevation, critter_is_dead(o) ? "DEAD" : "alive", critter_get_hits(o), o->data.critter.combat.results);
+            if (a == 1 && !critter_is_dead(o)) critter_kill(o, ANIM_FALL_BACK_SF, true);
+        }
+        printf("pad: map %d %s, %d alive, %d dead\n", map_data.field_34, map_data.name, alive, dead);
+        return;
+    }
     if (what[0] == 'g') {
         give(obj_dude, a, b);
         return;

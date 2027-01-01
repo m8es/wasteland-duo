@@ -504,7 +504,7 @@ index c5df11c..26997bd 100644
      int oldFont = text_curr();
      text_font(DISPLAY_MONITOR_FONT);
 diff --git a/src/game/game.cc b/src/game/game.cc
-index c01b514..45113b3 100644
+index c01b514..4b3393b 100644
 --- a/src/game/game.cc
 +++ b/src/game/game.cc
 @@ -1,5 +1,7 @@
@@ -531,6 +531,14 @@ index c01b514..45113b3 100644
      initWindow(&video_options, flags);
      palette_init();
  
+@@ -994,6 +1005,7 @@ int game_load_info_vars(const char* path, const char* section, int* variablesLis
+             exit(1);
+         }
+ 
++        (*variablesListPtr)[*variablesListLengthPtr - 1] = 0;
+         char* equals = strchr(string, '=');
+         if (equals != NULL) {
+             sscanf(equals + 1, "%d", *variablesListPtr + *variablesListLengthPtr - 1);
 diff --git a/src/game/gdialog.cc b/src/game/gdialog.cc
 index 9d94f05..cb3cedf 100644
 --- a/src/game/gdialog.cc
@@ -765,10 +773,19 @@ index 9a01870..0be89f7 100644
      // CE: Destroying a window redraws only content it was covering (centered
      // 640x480). This leads to everything outside this rect to remain black.
 diff --git a/src/game/gsound.cc b/src/game/gsound.cc
-index e0bf1e2..8a01949 100644
+index e0bf1e2..ec4d62c 100644
 --- a/src/game/gsound.cc
 +++ b/src/game/gsound.cc
-@@ -1779,6 +1779,22 @@ static int gsound_background_allocate(Sound** soundPtr, int a2, int a3)
+@@ -718,6 +718,8 @@ int gsound_background_play(const char* fileName, int a2, int a3, int a4)
+         }
+     }
+ 
++    if (getenv("PAD_SHOTS") != NULL) printf("music: %s\n", path);
++
+     rc = soundSetCallback(gsound_background_tag, gsound_internal_background_callback, NULL);
+     if (rc != SOUND_NO_ERROR) {
+         if (gsound_debug) {
+@@ -1779,6 +1781,22 @@ static int gsound_background_allocate(Sound** soundPtr, int a2, int a3)
  }
  
  // 0x44945C
@@ -791,7 +808,7 @@ index e0bf1e2..8a01949 100644
  static int gsound_background_find_with_copy(char* dest, const char* src)
  {
      size_t len = strlen(src) + strlen(".ACM");
-@@ -1802,6 +1818,10 @@ static int gsound_background_find_with_copy(char* dest, const char* src)
+@@ -1802,6 +1820,10 @@ static int gsound_background_find_with_copy(char* dest, const char* src)
          return 0;
      }
  
@@ -802,7 +819,7 @@ index e0bf1e2..8a01949 100644
      if (gsound_debug) {
          debug_printf("by copy ");
      }
-@@ -1903,6 +1923,10 @@ static int gsound_background_find_dont_copy(char* dest, const char* src)
+@@ -1903,6 +1925,10 @@ static int gsound_background_find_dont_copy(char* dest, const char* src)
          return 0;
      }
  
@@ -1508,7 +1525,7 @@ index 292bdf0..b114b0f 100644
 +
  } // namespace fallout
 diff --git a/src/game/map.cc b/src/game/map.cc
-index 737c258..6aaba6b 100644
+index 737c258..dba61b8 100644
 --- a/src/game/map.cc
 +++ b/src/game/map.cc
 @@ -1,5 +1,7 @@
@@ -1547,7 +1564,18 @@ index 737c258..6aaba6b 100644
      return rc;
  }
  
-@@ -1858,4 +1867,17 @@ static int map_read_MapData(MapHeader* ptr, DB_FILE* stream)
+@@ -1008,6 +1017,10 @@ int map_load_file(DB_FILE* stream)
+             strcat(path, ".GAM");
+             game_load_info_vars(path, "MAP_GLOBAL_VARS:", &num_map_global_vars, &map_global_vars);
+             map_data.globalVariablesCount = num_map_global_vars;
++            // The list may be longer than the map file says (fan patch). Without
++            // room for it, scripts read whatever lay behind the end: the rats
++            // in the first cave thought their map was invaded, and died.
++            map_global_pointers.assign(num_map_global_vars, nullptr);
+         }
+ 
+         scr_enable();
+@@ -1858,4 +1871,17 @@ static int map_read_MapData(MapHeader* ptr, DB_FILE* stream)
      return 0;
  }
  
@@ -2101,7 +2129,7 @@ index 6f7abf0..c7cc8ee 100644
  
          int oldFont;
 diff --git a/src/int/support/intextra.cc b/src/int/support/intextra.cc
-index 60bb6ba..a7774c2 100644
+index 60bb6ba..0a22b57 100644
 --- a/src/int/support/intextra.cc
 +++ b/src/int/support/intextra.cc
 @@ -1,5 +1,6 @@
@@ -2120,6 +2148,15 @@ index 60bb6ba..a7774c2 100644
      bool isSelf = object == scr_find_obj_from_program(program);
  
      if (PID_TYPE(object->pid) == OBJ_TYPE_CRITTER) {
+@@ -888,7 +891,7 @@ static void op_map_var(Program* program)
+     ProgramValue value;
+     if (map_get_global_var(data, value) == -1) {
+         value.opcode = VALUE_TYPE_INT;
+-        value.integerValue = -1;
++        value.integerValue = 0; // as in the original
+     }
+ 
+     programStackPushValue(program, value);
 @@ -903,6 +906,8 @@ static void op_set_map_var(Program* program)
      map_set_global_var(variable, value);
  }
@@ -2161,6 +2198,14 @@ index 60bb6ba..a7774c2 100644
  
      if (num_game_global_vars != 0) {
          game_set_global_var(variable, value);
+@@ -1905,6 +1925,7 @@ static void op_kill_critter(Program* program)
+ 
+     register_clear(object);
+     combat_delete_critter(object);
++    if (getenv("PAD_SHOTS") != NULL) printf("pad: %s kills %s at %d\n", program->name, object_name(object), object->tile);
+     critter_kill(object, deathFrame, 1);
+ 
+     program->flags &= ~PROGRAM_FLAG_0x20;
 diff --git a/src/movie_lib.cc b/src/movie_lib.cc
 index fd2f158..26ed9a6 100644
 --- a/src/movie_lib.cc
@@ -2184,7 +2229,7 @@ index fd2f158..26ed9a6 100644
      return static_cast<int8_t>(v & 0xFF) + dword_51F018[v >> 8];
  }
 diff --git a/src/plib/db/db.cc b/src/plib/db/db.cc
-index 827cff9..24224c5 100644
+index 827cff9..c698f55 100644
 --- a/src/plib/db/db.cc
 +++ b/src/plib/db/db.cc
 @@ -4,6 +4,7 @@
@@ -2195,7 +2240,32 @@ index 827cff9..24224c5 100644
  
  #if defined(_WIN32)
  #include <windows.h>
-@@ -2745,6 +2746,16 @@ static inline bool fileFindIsDirectory(DB_FIND_DATA* findData)
+@@ -492,7 +493,11 @@ int db_read_to_buf(const char* filename, unsigned char* buf)
+                             read_callback();
+                         }
+                     } else {
+-                        read_count += lzss_decode_to_buf(current_database->stream, buf, v4);
++                        // The next piece goes behind this one. Without that, what was
++                        // read while a map loaded came out wrong and ran past its end.
++                        bytes_read = lzss_decode_to_buf(current_database->stream, buf, v4);
++                        buf += bytes_read;
++                        read_count += bytes_read;
+                         while (read_count >= read_threshold) {
+                             read_count -= read_threshold;
+                             read_callback();
+@@ -1330,7 +1335,10 @@ int db_fwriteLong(DB_FILE* stream, unsigned long l)
+ int db_fwriteFloat(DB_FILE* stream, float q)
+ {
+     // NOTE: Uninline.
+-    return db_fwriteLong(stream, *(unsigned long*)&q);
++    // A long has 8 bytes on a 64-bit system, a float has 4.
++    unsigned int bits;
++    memcpy(&bits, &q, sizeof(bits));
++    return db_fwriteLong(stream, bits);
+ }
+ 
+ // 0x4B09D4
+@@ -2745,6 +2753,16 @@ static inline bool fileFindIsDirectory(DB_FIND_DATA* findData)
  #elif defined(__WATCOMC__)
      return (findData->entry->d_attr & _A_SUBDIR) != 0;
  #else
@@ -2212,6 +2282,20 @@ index 827cff9..24224c5 100644
      return findData->entry->d_type == DT_DIR;
  #endif
  }
+diff --git a/src/plib/gnw/debug.cc b/src/plib/gnw/debug.cc
+index ea73b33..fff6cb0 100644
+--- a/src/plib/gnw/debug.cc
++++ b/src/plib/gnw/debug.cc
+@@ -136,6 +136,9 @@ int debug_printf(const char* format, ...)
+     va_start(args, format);
+ 
+     int rc;
++#ifdef PAD_TOUR
++    { va_list more; va_start(more, format); char t[400]; vsnprintf(t, sizeof(t), format, more); va_end(more); for (char* c = t; *c; c++) if (*c == '\n') *c = ' '; printf("D %s\n", t); }
++#endif
+ 
+     if (debug_func != NULL) {
+         char string[260];
 diff --git a/src/plib/gnw/gnw.cc b/src/plib/gnw/gnw.cc
 index ff7cdb9..02777d6 100644
 --- a/src/plib/gnw/gnw.cc

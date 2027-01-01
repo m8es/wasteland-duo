@@ -297,6 +297,23 @@ fn walk(dir: &Path, prefix: &str, engine: u8, items: &mut Vec<Item>) {
     }
 }
 
+/// Every folder the files are in, in small letters, outer ones first.
+pub fn folders(items: &[Item]) -> Vec<String> {
+    let mut all = std::collections::BTreeSet::new();
+    for item in items {
+        let low = item.to.to_lowercase();
+        for (at, _) in low.match_indices('/') {
+            all.insert(low[..at].to_string());
+        }
+    }
+    all.into_iter().collect()
+}
+
+/// The files that aren't in `there`, whose keys are paths in small letters.
+pub fn lacking<'a>(items: &'a [Item], there: &std::collections::HashMap<String, String>) -> Vec<&'a Item> {
+    items.iter().filter(|i| !there.contains_key(&i.to.to_lowercase())).collect()
+}
+
 /// The file's bytes as the phone wants them.
 pub fn without_returns(data: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
@@ -323,6 +340,17 @@ pub fn card(game: &Game) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_what_is_lacking() {
+        let item = |to: &str| Item { from: PathBuf::new(), to: to.into(), bytes: 1, text: false };
+        let items = [item("master.dat"), item("DATA/SOUND/MUSIC/03WRLDMP.ACM"), item("DATA/SOUND/MUSIC/06VAULT.ACM"), item("DATA/a.lst")];
+        assert_eq!(folders(&items), ["data", "data/sound", "data/sound/music"]);
+        let there = ["master.dat", "data", "data/a.lst", "data/sound", "data/sound/music", "data/sound/music/06vault.acm"];
+        let there = there.iter().map(|n| (n.to_string(), n.to_string())).collect();
+        let found: Vec<_> = lacking(&items, &there).iter().map(|i| i.to.as_str()).collect();
+        assert_eq!(found, ["DATA/SOUND/MUSIC/03WRLDMP.ACM"]);
+    }
 
     #[test]
     fn returns_go() {
