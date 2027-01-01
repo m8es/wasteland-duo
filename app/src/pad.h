@@ -56,7 +56,9 @@ bool padEvent(const SDL_Event& event); // true: it was a finger, and is done
 bool padMouse(int* x, int* y, int* buttons, int* wheelX, int* wheelY); // buttons: 1 left, 2 right
 void padSides(const SDL_Surface* picture); // looks whether a menu leaves the sides black
 void padBegin(SDL_Renderer* renderer, int width, int height); // before the picture is drawn
-void padEnd(SDL_Renderer* renderer); // draws the buttons
+void padEnd(SDL_Renderer* renderer, SDL_Texture* game); // the zoomed map and the buttons
+bool padPointerRests(); // no finger has used the pointer for a while
+void padBeyond(int* x, int* y); // how far the zoomed out map reaches past the engine's view
 void padRendererGone(); // its textures went with it
 PadPress padPress();
 struct PadRow {
@@ -113,6 +115,13 @@ bool padHostAim(int x, int y, int* outX, int* outY);
 void padHostWalkMode();
 void padHostAimDone();
 bool padHostScroll(int dx, int dy); // one step of the world map
+bool padHostMapShown();
+void padHostMapSize(int* width, int* height);
+bool padHostBorrow(int dx, int dy); // moves the engine's view without the player seeing it
+bool padHostBorrowed(int* dx, int* dy);
+void padHostGiveBack();
+void padHostWide(int width, int height, int left, int top, std::vector<unsigned int>* pixels); // the map, as large as asked
+void padHostOverMap(std::vector<SDL_Rect>* windows); // the bar and small signs
 int padHostPan(int dx, int dy); // the map, in pixels; 1 moved sideways, 2 up or down
 void padHostHoldMenu(); // what a finger resting on the map can do; the engine calls it
 int padHostHero(int* x, int* y); // where the hero stands on the screen; the tile

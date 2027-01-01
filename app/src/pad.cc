@@ -55,7 +55,7 @@ namespace {
         kEarlier,
         kLetters };
 
-    enum Track { kIdle, kWaiting, kPressing, kScrolling, kKnob, kDone };
+    enum Track { kIdle, kWaiting, kPressing, kScrolling, kKnob, kDone, kPinching };
 
     bool active = false;
     int viewW = 640, viewH = 480;
@@ -163,6 +163,76 @@ namespace {
     {
         *gx = std::min(std::max((x - picture.x) * shownW() / picture.w + (viewW - shownW()) / 2, 0.0f), viewW - 1.0f);
         *gy = std::min(std::max((y - picture.y) * viewH / picture.h, 0.0f), viewH - 1.0f);
+    }
+
+    // --- The zoom
+    //
+    // The engine always draws the map at its own size. What the player sees is
+    // a part of it, or more than it, drawn again and scaled. A point of the
+    // screen shows the point "mid + look + (p - mid) / zoom" of the camera's
+    // view; "look" is how far a magnified picture leaves the middle where the
+    // engine's camera stops at the map's end.
+    const float kZoomMin = 0.5f, kZoomMax = 2.2f;
+    float zoom = 1, lookX = 0, lookY = 0;
+    int mapW = 640, mapH = 380;
+    SDL_FingerID pinchFinger = 0;
+    float pinchX = 0, pinchY = 0, pinchFar = 1, pinchZoom = 1, pinchMidX = 0, pinchMidY = 0;
+    Uint32 lastStepAt = 0;
+
+    bool pan(float dx, float dy);
+
+    bool onMap(PadScene scene) { return scene == kSceneMap || scene == kSceneTurn || scene == kSceneWait; }
+
+    void keepLook()
+    {
+        float x = std::max(0.0f, mapW / 2.0f - mapW / 2.0f / zoom), y = std::max(0.0f, mapH / 2.0f - mapH / 2.0f / zoom);
+        lookX = std::min(std::max(lookX, -x), x);
+        lookY = std::min(std::max(lookY, -y), y);
+    }
+
+    void toCamera(float x, float y, float* cx, float* cy)
+    {
+        *cx = mapW / 2.0f + lookX + (x - mapW / 2.0f) / zoom;
+        *cy = mapH / 2.0f + lookY + (y - mapH / 2.0f) / zoom;
+    }
+
+    // From the engine's view to the screen.
+    void toShown(float x, float y, float* sx, float* sy)
+    {
+        int bx = 0, by = 0;
+        padHostBorrowed(&bx, &by);
+        *sx = mapW / 2.0f + (x + bx - mapW / 2.0f - lookX) * zoom;
+        *sy = mapH / 2.0f + (y + by - mapH / 2.0f - lookY) * zoom;
+    }
+
+    // From the screen to the engine's view, which moves there if it must.
+    void toEngine(float x, float y, int* ex, int* ey)
+    {
+        padHostMapSize(&mapW, &mapH);
+        padHostGiveBack();
+        float cx, cy;
+        toCamera(x, y, &cx, &cy);
+        *ex = static_cast<int>(floorf(cx));
+        *ey = static_cast<int>(floorf(cy));
+        if (*ex >= 4 && *ey >= 4 && *ex < mapW - 4 && *ey < mapH - 4) return;
+        if (zoom < 1 && padHostBorrow(*ex - mapW / 2, *ey - mapH / 2)) {
+            *ex = mapW / 2;
+            *ey = mapH / 2;
+        }
+        *ex = std::min(std::max(*ex, 0), mapW - 1);
+        *ey = std::min(std::max(*ey, 0), mapH - 1);
+    }
+
+    // The point of the map under the fingers stays under them.
+    void zoomTo(float to, float oldX, float oldY, float x, float y)
+    {
+        padHostMapSize(&mapW, &mapH);
+        float ax, ay, bx, by;
+        toCamera(oldX, oldY, &ax, &ay);
+        zoom = std::min(std::max(to, kZoomMin), kZoomMax);
+        keepLook();
+        toCamera(x, y, &bx, &by);
+        pan(ax - bx, ay - by);
     }
 
     void queue(int x, int y, int buttons, Uint32 ms, bool last = false)
@@ -314,7 +384,19 @@ namespace {
         }
 
         if (track != kIdle) {
-            // A second finger: this was never a tap. On the map it scrolls.
+            // A second finger on the map zooms.
+            if ((track == kWaiting || track == kScrolling) && hit == kHitMap && onMap(padHostScene())) {
+                padHostGiveBack();
+                track = kPinching;
+                pinchFinger = id;
+                toGame(x, y, &pinchX, &pinchY);
+                pinchFar = std::max(30.0f, hypotf(pinchX - nowX, pinchY - nowY));
+                pinchZoom = zoom;
+                pinchMidX = (pinchX + nowX) / 2;
+                pinchMidY = (pinchY + nowY) / 2;
+                return;
+            }
+            // This was never a tap. On the world map it scrolls.
             if (track == kWaiting) {
                 track = hit == kHitMap || hit == kHitWorld ? kScrolling : kDone;
                 scrollX = nowX;
@@ -372,6 +454,17 @@ namespace {
             for (size_t i = 0; i < menuRects.size(); i++) {
                 if (menuRects[i].w > 0 && inside(menuRects[i], x, y, 1.5f * unit)) menuPushed = static_cast<int>(i);
             }
+            return;
+        }
+        if (track == kPinching) {
+            if (id != finger && id != pinchFinger) return;
+            if (id == finger) toGame(x, y, &nowX, &nowY);
+            else toGame(x, y, &pinchX, &pinchY);
+            if (!onMap(padHostScene())) return;
+            float far = std::max(30.0f, hypotf(pinchX - nowX, pinchY - nowY)), mx = (pinchX + nowX) / 2, my = (pinchY + nowY) / 2;
+            zoomTo(pinchZoom * far / pinchFar, pinchMidX, pinchMidY, mx, my);
+            pinchMidX = mx;
+            pinchMidY = my;
             return;
         }
         if (id != finger || track == kIdle) return;
@@ -448,6 +541,20 @@ namespace {
             }
             return;
         }
+        if (track == kPinching) {
+            if (id != finger && id != pinchFinger) return;
+            // The finger that stays drags on.
+            if (id == finger) {
+                finger = pinchFinger;
+                nowX = pinchX;
+                nowY = pinchY;
+            }
+            track = kScrolling;
+            scrollX = nowX;
+            scrollY = nowY;
+            trail.clear();
+            return;
+        }
         if (id != finger) return;
         if (track == kScrolling && hit == kHitMap && trail.size() > 1) {
             float dt = (SDL_GetTicks() - trail.front().at) / 1000.0f;
@@ -465,8 +572,9 @@ namespace {
         }
         if (track == kWaiting) {
             if (hit == kHitMap) {
-                int ax, ay;
-                if (padHostAim(static_cast<int>(downX), static_cast<int>(downY), &ax, &ay)) {
+                int ax, ay, ex, ey;
+                toEngine(downX, downY, &ex, &ey);
+                if (padHostAim(ex, ey, &ax, &ay)) {
                     aimPending = true;
                     click(ax, ay, kPressTap);
                 }
@@ -489,8 +597,19 @@ namespace {
 
     bool pan(float dx, float dy)
     {
-        PadScene scene = padHostScene();
-        if (scene != kSceneMap && scene != kSceneTurn && scene != kSceneWait) return false;
+        if (!onMap(padHostScene())) return false;
+        padHostGiveBack();
+        padHostMapSize(&mapW, &mapH);
+        // Back to the middle first.
+        auto back = [](float* look, float* d) {
+            if (*look * *d >= 0) return;
+            float part = fabsf(*d) < fabsf(*look) ? *d : -*look;
+            *look += part;
+            *d -= part;
+        };
+        float hadX = lookX, hadY = lookY;
+        back(&lookX, &dx);
+        back(&lookY, &dy);
         restX += dx;
         restY += dy;
         int px = static_cast<int>(restX), py = static_cast<int>(restY);
@@ -501,7 +620,12 @@ namespace {
         Uint64 begin = SDL_GetPerformanceCounter();
         int moved = padHostPan(px, py);
         if (getenv("PAD_LOG") != nullptr) printf("pad: pan %d,%d at %u moved %d in %.2f ms\n", px, py, SDL_GetTicks(), moved, (SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency());
-        return (px != 0 && (moved & 1) != 0) || (py != 0 && (moved & 2) != 0);
+        // The engine's camera stops before the map's end; a magnified picture
+        // can still look further.
+        if (px != 0 && (moved & 1) == 0) lookX += px;
+        if (py != 0 && (moved & 2) == 0) lookY += py;
+        keepLook();
+        return (px != 0 && (moved & 1) != 0) || (py != 0 && (moved & 2) != 0) || lookX != hadX || lookY != hadY;
     }
 
     // A map let go of slides on and comes to rest.
@@ -511,7 +635,7 @@ namespace {
         Uint32 now = SDL_GetTicks();
         float dt = std::min(50u, now - glideAt) / 1000.0f;
         glideAt = now;
-        float x = glideX * dt, y = glideY * dt, keep = expf(-dt / 0.3f);
+        float x = glideX * dt / zoom, y = glideY * dt / zoom, keep = expf(-dt / 0.3f);
         glideX *= keep;
         glideY *= keep;
         if (hypotf(glideX, glideY) < 14 || !pan(x, y)) {
@@ -540,6 +664,10 @@ namespace {
         bool walks = tile != heroTile && heroTile != -1;
         heroTile = tile;
         if (tile == -1) return;
+        float sx = 0, sy = 0;
+        toShown(static_cast<float>(x), static_cast<float>(y), &sx, &sy);
+        x = static_cast<int>(sx);
+        y = static_cast<int>(sy);
         bool far = x < viewW / 5 || x > viewW * 4 / 5 || y < 90 || y > 290;
         if (far && (walks || begins)) {
             following = true;
@@ -548,10 +676,10 @@ namespace {
         if (!following) return;
         float dt = std::min(50u, SDL_GetTicks() - followAt) / 1000.0f;
         followAt = SDL_GetTicks();
-        float dx = static_cast<float>(x - viewW / 2), dy = static_cast<float>(y - 180);
+        float dx = (x - viewW / 2) / zoom, dy = (y - 180) / zoom;
         // The map ends here, or the hero is in the middle.
         // Quick from far away, gentle at the end.
-        float far2 = hypotf(dx, dy), step = std::min(std::max(far2 * 4, 90.0f), 900.0f) * dt;
+        float far2 = hypotf(dx, dy), step = std::min(std::max(far2 * 4, 90.0f), 2400.0f) * dt;
         if (far2 < 6) {
             following = false;
             return;
@@ -705,7 +833,7 @@ namespace {
             control.scrollX += control.rx * 700 * dt;
             control.scrollY += control.ry * 700 * dt;
             if (padHostScene() != kSceneWorld) {
-                pan(control.scrollX, control.scrollY);
+                pan(control.scrollX / zoom, control.scrollY / zoom);
                 control.scrollX = control.scrollY = 0;
             }
             for (int guard = 0; guard < 6; guard++) {
@@ -722,8 +850,15 @@ namespace {
 
     void tick()
     {
+        if (!steps.empty() || running || finished) lastStepAt = SDL_GetTicks();
+        if (steps.empty() && !running && !finished && press == kPressNone && !menuOpen && onMap(padHostScene())) padHostGiveBack();
         moveControl();
         follow();
+        // Almost the normal size becomes the normal size.
+        if (track != kPinching && zoom != 1 && fabsf(zoom - 1) < 0.08f && onMap(padHostScene())) {
+            float to = 1 + (zoom - 1) * 0.8f;
+            zoomTo(fabsf(to - 1) < 0.004f ? 1 : to, mapW / 2.0f, mapH / 2.0f, mapW / 2.0f, mapH / 2.0f);
+        }
         if (menuOfSaves && !menuOpen) {
             menuOfSaves = false;
             if (menuChoice >= 0) {
@@ -746,7 +881,8 @@ namespace {
         if (track == kWaiting && SDL_GetTicks() - downAt >= kHoldMs) {
             if (hit == kHitMap) {
                 // The engine answers with padHostHoldMenu().
-                int ax = static_cast<int>(downX), ay = static_cast<int>(downY);
+                int ax, ay;
+                toEngine(downX, downY, &ax, &ay);
                 track = kDone;
                 padPhoneBump(1);
                 press = kPressHold;
@@ -764,7 +900,7 @@ namespace {
             }
         }
         if (track == kScrolling && hit == kHitMap) {
-            pan(scrollX - nowX, scrollY - nowY);
+            pan((scrollX - nowX) / zoom, (scrollY - nowY) / zoom);
             scrollX = nowX;
             scrollY = nowY;
             // How fast the finger is, for the glide after it.
@@ -929,7 +1065,10 @@ namespace {
         for (const PadTag& tag : tags) {
             float h = (large() ? 14 : 11) * unit;
             float w = textWidth(tag.text.c_str(), h) + 7 * unit;
-            SDL_FRect b = { picture.x + tag.x * picture.w / viewW - w / 2, picture.y + tag.y * unit - h - 3 * unit, w, h + 2 * unit };
+            float sx, sy;
+            toShown(static_cast<float>(tag.x), static_cast<float>(tag.y), &sx, &sy);
+            if (sx < 0 || sx > viewW) continue;
+            SDL_FRect b = { picture.x + sx * picture.w / viewW - w / 2, picture.y + sy * unit - h - 3 * unit, w, h + 2 * unit };
             b.x = std::min(std::max(b.x, picture.x), picture.x + picture.w - w);
             b.y = std::max(b.y, picture.y);
             bool clash = true;
@@ -1127,6 +1266,8 @@ namespace {
         Uint32 until = 0;
         bool lifting = false, dragging = false;
         float x1, y1, x2, y2;
+        float px = 0, py = 0, from = 0, to = 0; // a pinch
+        bool pinching = false;
         Uint32 start = 0, length = 0;
         long line = 0;
     } script;
@@ -1154,6 +1295,20 @@ namespace {
             script.dragging = false;
             script.lifting = true;
             script.until = now + 60;
+            return;
+        }
+        if (script.pinching) {
+            float k = std::min(1.0f, (now - script.start) / static_cast<float>(script.length)), d = script.from + (script.to - script.from) * k, x, y;
+            outAt(script.px - d / 2, script.py, &x, &y);
+            fingerMove(77, x, y);
+            outAt(script.px + d / 2, script.py, &x, &y);
+            fingerMove(78, x, y);
+            if (k < 1) return;
+            script.pinching = false;
+            fingerUp(78, x, y);
+            outAt(script.px - d / 2, script.py, &x, &y);
+            fingerUp(77, x, y);
+            script.until = now + 200;
             return;
         }
         if (now < script.until) return;
@@ -1204,6 +1359,20 @@ namespace {
         } else if (strcmp(word, "lift") == 0) {
             fingerUp(77, script.x2, script.y2);
             script.until = now + 120;
+        } else if (strcmp(word, "pinch") == 0) {
+            // pinch x y from to ms: the distance between two fingers
+            script.px = a;
+            script.py = b;
+            script.from = c;
+            script.to = d;
+            float x, y;
+            outAt(a - c / 2, b, &x, &y);
+            fingerDown(77, x, y);
+            outAt(a + c / 2, b, &x, &y);
+            fingerDown(78, x, y);
+            script.pinching = true;
+            script.start = now;
+            script.length = static_cast<Uint32>(e);
         } else if (strcmp(word, "drag") == 0) {
             outAt(a, b, &script.x1, &script.y1);
             outAt(c, d, &script.x2, &script.y2);
@@ -1261,7 +1430,9 @@ namespace {
             for (const PadTag& tag : all) {
                 if (found || (strcmp(arg, "*") == 0 ? tag.color == 0 || tag.y < 20 || tag.y > 330 || tag.x < 20 || tag.x > viewW - 20 : tag.text != arg)) continue;
                 found = true;
-                outAt(static_cast<float>(tag.x), static_cast<float>(tag.y + (tag.color > 0 ? 25 : 8)), &script.x2, &script.y2);
+                float sx, sy;
+                toShown(static_cast<float>(tag.x), static_cast<float>(tag.y + (tag.color > 0 ? 25 : 8)), &sx, &sy);
+                outAt(sx, sy, &script.x2, &script.y2);
                 fingerDown(77, script.x2, script.y2);
                 script.lifting = true;
                 script.until = now + 700;
@@ -1302,7 +1473,7 @@ namespace {
             SDL_zero(event);
             event.type = a > 0 ? SDL_APP_DIDENTERFOREGROUND : SDL_APP_WILLENTERBACKGROUND;
             SDL_PushEvent(&event);
-        } else if (strcmp(word, "give") == 0 || strcmp(word, "bodies") == 0 || strcmp(word, "place") == 0 || strcmp(word, "hurt") == 0) {
+        } else if (strcmp(word, "give") == 0 || strcmp(word, "travel") == 0 || strcmp(word, "bodies") == 0 || strcmp(word, "place") == 0 || strcmp(word, "hurt") == 0) {
             padHostTest(word, static_cast<int>(a), static_cast<int>(b));
         } else if (strcmp(word, "loot") == 0) {
             // A button of the loot window: loot 2; or a card: loot card 0 3
@@ -1586,6 +1757,68 @@ bool padFilmWords(const char* words)
     return true;
 }
 
+// --- The zoomed map
+
+static SDL_Texture* wideTexture = nullptr;
+static int wideW = 0, wideH = 0, wideLeft = 0, wideTop = 0;
+static bool wideShown = false;
+
+static void drawZoomed(SDL_Renderer* r, SDL_Texture* game)
+{
+    PadScene scene = padHostScene();
+    int bx = 0, by = 0;
+    bool borrowed = false;
+    if (onMap(scene)) {
+        borrowed = padHostBorrowed(&bx, &by);
+        if (zoom == 1 && lookX == 0 && lookY == 0 && !borrowed) {
+            wideShown = false;
+            return;
+        }
+        padHostMapSize(&mapW, &mapH);
+        float left, top, right, bottom;
+        toCamera(0, 0, &left, &top);
+        toCamera(static_cast<float>(mapW), static_cast<float>(mapH), &right, &bottom);
+        wideLeft = static_cast<int>(floorf(left));
+        wideTop = static_cast<int>(floorf(top));
+        int w = static_cast<int>(ceilf(right)) - wideLeft + 1, h = static_cast<int>(ceilf(bottom)) - wideTop + 1;
+        static std::vector<unsigned int> pixels;
+        Uint64 begin = SDL_GetPerformanceCounter();
+        padHostWide(w, h, wideLeft - bx, wideTop - by, &pixels);
+        static int count = 0;
+        if (getenv("PAD_LOG") != nullptr && ++count % 50 == 0) printf("pad: zoom %.2f look %.0f,%.0f drawn %dx%d in %.2f ms\n", zoom, lookX, lookY, w, h, (SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency());
+        if (wideTexture == nullptr || w > wideW || h > wideH) {
+            if (wideTexture != nullptr) SDL_DestroyTexture(wideTexture);
+            wideW = std::max(wideW, w);
+            wideH = std::max(wideH, h);
+            wideTexture = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, wideW, wideH);
+            if (wideTexture == nullptr) return;
+        }
+        SDL_SetTextureScaleMode(wideTexture, zoom < 1 ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+        SDL_Rect to = { 0, 0, w, h };
+        SDL_UpdateTexture(wideTexture, &to, pixels.data(), w * 4);
+        wideShown = true;
+    } else if (scene == kSceneWorld || !padHostMapShown()) {
+        wideShown = false;
+    }
+    // Behind the bag and other windows the map stays as it was.
+    if (!wideShown || wideTexture == nullptr) return;
+    float kx = picture.w / viewW, ky = picture.h / viewH;
+    SDL_Rect clip = { static_cast<int>(picture.x), static_cast<int>(picture.y), static_cast<int>(picture.w + 0.5f), static_cast<int>(mapH * ky + 0.5f) };
+    SDL_RenderSetClipRect(r, &clip);
+    SDL_FRect to = { picture.x + (mapW / 2.0f + (wideLeft - mapW / 2.0f - lookX) * zoom) * kx, picture.y + (mapH / 2.0f + (wideTop - mapH / 2.0f - lookY) * zoom) * ky, wideW * zoom * kx, wideH * zoom * ky };
+    SDL_RenderCopyF(r, wideTexture, nullptr, &to);
+    SDL_RenderSetClipRect(r, nullptr);
+    std::vector<SDL_Rect> windows;
+    padHostOverMap(&windows);
+    SDL_Rect all = { 0, 0, viewW, viewH };
+    for (const SDL_Rect& w : windows) {
+        SDL_Rect from;
+        if (!SDL_IntersectRect(&w, &all, &from)) continue;
+        SDL_FRect at = { picture.x + from.x * kx, picture.y + from.y * ky, from.w * kx, from.h * ky };
+        SDL_RenderCopyF(r, game, &from, &at);
+    }
+}
+
 // A new renderer can lie at the same address as the old one, so its address
 // says nothing about whether the textures are still there.
 void padRendererGone()
@@ -1594,6 +1827,8 @@ void padRendererGone()
     atlasOwner = nullptr;
     filmTexture = nullptr;
     filmOwner = nullptr;
+    wideTexture = nullptr;
+    wideShown = false;
     lootPictures.clear();
 }
 
@@ -1639,13 +1874,14 @@ static void drawFilm(SDL_Renderer* renderer)
     for (size_t i = 0; i < lines.size(); i++) text(renderer, lines[i].c_str(), (outW - textWidth(lines[i].c_str(), size)) / 2, b.y + 2 * unit + i * size * 1.05f, size, { 245, 242, 232, 255 });
 }
 
-void padEnd(SDL_Renderer* renderer)
+void padEnd(SDL_Renderer* renderer, SDL_Texture* game)
 {
     if (!active) return;
     SDL_RenderSetScale(renderer, 1, 1);
     SDL_RenderSetViewport(renderer, nullptr);
     keepCover(renderer);
     makeAtlas(renderer);
+    if (!filmOn && !lv.open) drawZoomed(renderer, game);
     if (filmOn && filmW > 0) {
         drawFilm(renderer);
         runScript(renderer);
@@ -1683,6 +1919,19 @@ void padEnd(SDL_Renderer* renderer)
 }
 
 PadPress padPress() { return press; }
+
+bool padPointerRests()
+{
+    return steps.empty() && !running && !finished && track != kPressing && SDL_GetTicks() - lastStepAt > 900;
+}
+
+void padBeyond(int* x, int* y)
+{
+    *x = *y = 0;
+    if (zoom >= 1) return;
+    *x = static_cast<int>(mapW / 2.0f / zoom - mapW / 2.0f);
+    *y = static_cast<int>(mapH / 2.0f / zoom - mapH / 2.0f);
+}
 
 unsigned int padTicks() { return SDL_GetTicks() - pausedMs; }
 
@@ -1858,7 +2107,9 @@ int padMenu(const std::vector<PadRow>& items)
     steps.clear();
     running = finished = false;
     mouseButtons = 0;
-    outAt(static_cast<float>(mouseX), static_cast<float>(mouseY), &menuX, &menuY);
+    float shownX = static_cast<float>(mouseX), shownY = static_cast<float>(mouseY);
+    if (press == kPressHold && hit == kHitMap) toShown(shownX, shownY, &shownX, &shownY);
+    outAt(shownX, shownY, &menuX, &menuY);
     menuItems = items;
     menuRects.clear();
     menuChoice = -1;

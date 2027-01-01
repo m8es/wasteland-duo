@@ -85,65 +85,305 @@ index f341df7..f9566cc 100644
          install(TARGETS ${EXECUTABLE_NAME} DESTINATION "Payload")
  
 diff --git a/src/game/anim.cc b/src/game/anim.cc
-index 08fc4ac..b329061 100644
+index 08fc4ac..eba1962 100644
 --- a/src/game/anim.cc
 +++ b/src/game/anim.cc
-@@ -288,7 +288,9 @@ static bool anim_in_bk = false;
+@@ -1,8 +1,13 @@
+ #include "game/anim.h"
+ 
++#include "pad.h"
++
+ #include <stdio.h>
+ #include <string.h>
+ 
++#include <algorithm>
++#include <queue>
++
+ #include "game/art.h"
+ #include "game/combat.h"
+ #include "game/combat_defs.h"
+@@ -257,6 +262,7 @@ static int anim_set_check(int a1);
+ static int anim_set_continue(int a1, int a2);
+ static int anim_set_end(int a1);
+ static bool anim_can_use_door(Object* critter, Object* door);
++bool padExitAt(int tile, int elevation); // object.cc
+ static int anim_move_to_object(Object* from, Object* to, int a3, int anim, int animationSequenceIndex);
+ static int make_stair_path(Object* object, int from, int fromElevation, int to, int toElevation, StraightPathNode* a6, Object** obstaclePtr);
+ static int anim_move_to_tile(Object* obj, int tile_num, int elev, int a4, int anim, int animationSequenceIndex);
+@@ -288,7 +294,21 @@ static bool anim_in_bk = false;
  static AnimationSad sad[ANIMATION_SAD_LIST_CAPACITY];
  
  // 0x5566D4
 -static PathNode dad[2000];
 +// Somebody shown out of a house looks for the way back in from open ground; 2000 was too few for that and they stayed in the doorway.
 +#define PATH_NODES 8000
-+static PathNode dad[PATH_NODES];
++// Every tile is looked at once, so that even the far end of a level is found.
++static int pathFrom[40000];
++static int pathCost[40000];
++static unsigned char pathRotation[40000];
++
++// The reachable tile nearest to where the last search wanted to go.
++static int padNearest = -1;
++
++struct PathOpen {
++    int cost, order, tile;
++    bool operator<(const PathOpen& other) const { return cost != other.cost ? cost > other.cost : order > other.order; }
++};
++
  
  // 0x560314
  static AnimationSequence anim_set[ANIMATION_SEQUENCE_LIST_CAPACITY];
-@@ -297,7 +299,7 @@ static AnimationSequence anim_set[ANIMATION_SEQUENCE_LIST_CAPACITY];
+@@ -296,9 +316,6 @@ static AnimationSequence anim_set[ANIMATION_SEQUENCE_LIST_CAPACITY];
+ // 0x56A1E4
  static unsigned char seen[5000];
  
- // 0x54CA94
+-// 0x54CA94
 -static PathNode child[2000];
-+static PathNode child[PATH_NODES];
- 
+-
  // 0x56B56C
  static int curr_anim_counter;
-@@ -1789,7 +1791,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
-     child[0].field_C = EST(from, to);
-     child[0].field_10 = 0;
  
--    for (int index = 1; index < 2000; index += 1) {
-+    for (int index = 1; index < PATH_NODES; index += 1) {
-         child[index].tile = -1;
-     }
- 
-@@ -1837,7 +1839,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
- 
-         closedPathNodeListLength += 1;
- 
--        if (closedPathNodeListLength == 2000) {
-+        if (closedPathNodeListLength == PATH_NODES) {
+@@ -1771,171 +1788,85 @@ int make_path(Object* object, int from, int to, unsigned char* rotations, int a5
+ // 0x4159E8
+ int make_path_func(Object* object, int from, int to, unsigned char* rotations, int a5, PathBuilderCallback* callback)
+ {
++    bool hero = padActive() && object == obj_dude && !isInCombat();
++    padNearest = -1;
+     if (a5) {
+-        if (callback(object, to, object->elevation) != NULL) {
++        if (callback(object, to, object->elevation) != NULL && !hero) {
              return 0;
          }
+     }
++    bool found = true;
++    if (hero && a5 && to != from) found = callback(object, to, object->elevation) == NULL;
  
-@@ -1858,7 +1860,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
+     bool isNotInCombat = !isInCombat();
++    // The hero doesn't leave the map on the way to somewhere else.
++    bool stay = hero && !padExitAt(to, object->elevation) && !padExitAt(from, object->elevation);
+ 
+     memset(seen, 0, sizeof(seen));
+-
+     seen[from / 8] |= 1 << (from & 7);
+ 
+-    child[0].tile = from;
+-    child[0].from = -1;
+-    child[0].rotation = 0;
+-    child[0].field_C = EST(from, to);
+-    child[0].field_10 = 0;
+-
+-    for (int index = 1; index < 2000; index += 1) {
+-        child[index].tile = -1;
+-    }
+-
+     int toScreenX;
+     int toScreenY;
+     tile_coord(to, &toScreenX, &toScreenY, object->elevation);
+ 
+-    int closedPathNodeListLength = 0;
+-    int openPathNodeListLength = 1;
+-    PathNode temp;
+-
+-    while (1) {
+-        int v63 = -1;
+-
+-        PathNode* prev = NULL;
+-        int v12 = 0;
+-        for (int index = 0; v12 < openPathNodeListLength; index += 1) {
+-            PathNode* curr = &(child[index]);
+-            if (curr->tile != -1) {
+-                v12++;
+-                if (v63 == -1 || (curr->field_C + curr->field_10) < (prev->field_C + prev->field_10)) {
+-                    prev = curr;
+-                    v63 = index;
+-                }
+-            }
+-        }
+-
+-        PathNode* curr = &(child[v63]);
++    std::priority_queue<PathOpen> open;
++    int order = 0, closed = 0, nearest = EST(from, to);
++    pathFrom[from] = -1;
++    pathCost[from] = 0;
++    pathRotation[from] = 0;
++    open.push({ nearest, order++, from });
+ 
+-        memcpy(&temp, curr, sizeof(temp));
++    while (true) {
++        if (open.empty()) return 0;
++        int at = open.top().tile;
++        open.pop();
++        if (at == to) break;
++        if (++closed == PATH_NODES && !hero) return 0;
+ 
+-        openPathNodeListLength -= 1;
+-
+-        curr->tile = -1;
+-
+-        if (temp.tile == to) {
+-            if (openPathNodeListLength == 0) {
+-                openPathNodeListLength = 1;
++        if (hero && at != from) {
++            int x, y;
++            tile_coord(at, &x, &y, object->elevation);
++            int far = idist(x, y, toScreenX, toScreenY);
++            if (far < nearest) {
++                nearest = far;
++                padNearest = at;
              }
+-            break;
+-        }
+-
+-        PathNode* curr1 = &(dad[closedPathNodeListLength]);
+-        memcpy(curr1, &temp, sizeof(temp));
+-
+-        closedPathNodeListLength += 1;
+-
+-        if (closedPathNodeListLength == 2000) {
+-            return 0;
+         }
  
-             int v25 = 0;
+         for (int rotation = 0; rotation < ROTATION_COUNT; rotation++) {
+-            int tile = tile_num_in_direction(temp.tile, rotation, 1);
++            int tile = tile_num_in_direction(at, rotation, 1);
++            if (tile < 0 || tile >= 40000) continue;
+             int bit = 1 << (tile & 7);
+-            if ((seen[tile / 8] & bit) != 0) {
+-                continue;
+-            }
++            if ((seen[tile / 8] & bit) != 0) continue;
+ 
+-            if (tile != to) {
++            if (tile != to || !found) {
+                 Object* v24 = callback(object, tile, object->elevation);
+-                if (v24 != NULL) {
+-                    if (!anim_can_use_door(object, v24)) {
+-                        continue;
+-                    }
+-                }
+-            }
+-
+-            int v25 = 0;
 -            for (; v25 < 2000; v25++) {
-+            for (; v25 < PATH_NODES; v25++) {
-                 if (child[v25].tile == -1) {
-                     break;
-                 }
-@@ -1866,7 +1868,7 @@ int make_path_func(Object* object, int from, int to, unsigned char* rotations, i
- 
-             openPathNodeListLength += 1;
- 
+-                if (child[v25].tile == -1) {
+-                    break;
+-                }
+-            }
+-
+-            openPathNodeListLength += 1;
+-
 -            if (openPathNodeListLength == 2000) {
-+            if (openPathNodeListLength == PATH_NODES) {
-                 return 0;
+-                return 0;
++                if (v24 != NULL && !anim_can_use_door(object, v24)) continue;
              }
++            if (stay && padExitAt(tile, object->elevation)) continue;
  
+             seen[tile / 8] |= bit;
+-
+-            PathNode* v27 = &(child[v25]);
+-            v27->tile = tile;
+-            v27->from = temp.tile;
+-            v27->rotation = rotation;
++            pathFrom[tile] = at;
++            pathRotation[tile] = rotation;
++            pathCost[tile] = pathCost[at] + 50;
++            if (isNotInCombat && pathRotation[at] != rotation) pathCost[tile] += 10;
+ 
+             int newX;
+             int newY;
+             tile_coord(tile, &newX, &newY, object->elevation);
+-
+-            v27->field_C = idist(newX, newY, toScreenX, toScreenY);
+-            v27->field_10 = temp.field_10 + 50;
+-
+-            if (isNotInCombat && temp.rotation != rotation) {
+-                v27->field_10 += 10;
+-            }
+-        }
+-
+-        if (openPathNodeListLength == 0) {
+-            break;
++            open.push({ idist(newX, newY, toScreenX, toScreenY) + pathCost[tile], order++, tile });
+         }
+     }
+ 
+-    if (openPathNodeListLength != 0) {
+-        unsigned char* v39 = rotations;
+-        int index = 0;
+-        for (; index < 800; index++) {
+-            if (temp.tile == from) {
+-                break;
+-            }
+-
+-            if (v39 != NULL) {
+-                *v39 = temp.rotation & 0xFF;
+-                v39 += 1;
+-            }
+-
+-            int j = 0;
+-            while (dad[j].tile != temp.from) {
+-                j++;
+-            }
+-
+-            PathNode* v36 = &(dad[j]);
+-            memcpy(&temp, v36, sizeof(temp));
+-        }
+-
+-        if (rotations != NULL) {
+-            // Looks like array resevering, probably because A* finishes it's path from end to start,
+-            // this probably reverses it start-to-end.
+-            unsigned char* beginning = rotations;
+-            unsigned char* ending = rotations + index - 1;
+-            int middle = index / 2;
+-            for (int index = 0; index < middle; index++) {
+-                unsigned char rotation = *ending;
+-                *ending = *beginning;
+-                *beginning = rotation;
+-
+-                ending -= 1;
+-                beginning += 1;
+-            }
+-        }
+-
+-        return index;
++    // The way back to the start, without what would be too long at its end.
++    int length = 0;
++    for (int tile = to; tile != from; tile = pathFrom[tile]) length++;
++    int index = length;
++    for (int tile = to; tile != from; tile = pathFrom[tile]) {
++        index--;
++        if (rotations != nullptr && index < 800) rotations[index] = pathRotation[tile];
+     }
+-
+-    return 0;
++    return std::min(length, 800);
+ }
+ 
+ // 0x415D9C
+@@ -3032,6 +2963,15 @@ int dude_move(int action_points)
+ }
+ 
+ // 0x417A5C
++// A tap on a wall, or behind a locked door, leads as near to it as one can get.
++static int padReachable(int tile)
++{
++    if (!padActive() || isInCombat() || obj_dude == NULL || tile == obj_dude->tile) return tile;
++    if (make_path(obj_dude, obj_dude->tile, tile, NULL, 1) != 0 || padNearest == -1) return tile;
++    return padNearest;
++}
++
++// 0x418348
+ int dude_run(int action_points)
+ {
+     int dest;
+@@ -3040,6 +2980,7 @@ int dude_run(int action_points)
+     if (dest == -1) {
+         return -1;
+     }
++    dest = padReachable(dest);
+ 
+     if (!perk_level(PERK_SILENT_RUNNING)) {
+         pc_flag_off(PC_FLAG_SNEAKING);
 diff --git a/src/game/art.cc b/src/game/art.cc
 index 7269ae1..ba61d89 100644
 --- a/src/game/art.cc
@@ -337,7 +577,7 @@ index 9d94f05..cb3cedf 100644
 +
  } // namespace fallout
 diff --git a/src/game/gmouse.cc b/src/game/gmouse.cc
-index 73dfd7a..17f1450 100644
+index 73dfd7a..deac004 100644
 --- a/src/game/gmouse.cc
 +++ b/src/game/gmouse.cc
 @@ -1,7 +1,11 @@
@@ -352,7 +592,30 @@ index 73dfd7a..17f1450 100644
  #include <string.h>
  
  #include "game/actions.h"
-@@ -859,6 +863,13 @@ void gmouse_handle_event(int mouseX, int mouseY, int mouseState)
+@@ -15,6 +19,7 @@
+ #include "game/item.h"
+ #include "game/map.h"
+ #include "game/object.h"
++#include "game/perk.h"
+ #include "game/protinst.h"
+ #include "game/proto.h"
+ #include "game/skilldex.h"
+@@ -632,6 +637,14 @@ void gmouse_bk_process()
+     case MOUSE_CURSOR_USE_CROSSHAIR:
+         gmouse_set_cursor(MOUSE_CURSOR_NONE);
+ 
++        // A finger leaves no pointer behind on the map.
++        if (padActive() && gmouse_3d_current_mode == GAME_MOUSE_MODE_MOVE && !isInCombat() && padPointerRests()) {
++            if (gmouse_3d_is_on()) {
++                gmouse_3d_off();
++            }
++            return;
++        }
++
+         if (!gmouse_3d_is_on()) {
+             gmouse_3d_on();
+         }
+@@ -859,6 +872,13 @@ void gmouse_handle_event(int mouseX, int mouseY, int mouseState)
          return;
      }
  
@@ -366,7 +629,24 @@ index 73dfd7a..17f1450 100644
      // CE: Make sure we cannot go outside of the map.
      if (!tile_point_inside_bound(mouseX, mouseY)) {
          return;
-@@ -1061,17 +1072,29 @@ void gmouse_handle_event(int mouseX, int mouseY, int mouseState)
+@@ -885,6 +905,16 @@ void gmouse_handle_event(int mouseX, int mouseY, int mouseState)
+             bool running;
+             configGetBool(&game_config, GAME_CONFIG_PREFERENCES_KEY, GAME_CONFIG_RUNNING_KEY, &running);
+ 
++            // A tap runs, except when sneaking.
++            if (padActive() && !isInCombat()) {
++                if (!is_pc_flag(PC_FLAG_SNEAKING) || perk_level(PERK_SILENT_RUNNING)) {
++                    dude_run(actionPoints);
++                } else {
++                    dude_move(actionPoints);
++                }
++                return;
++            }
++
+             if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) {
+                 if (running) {
+                     dude_move(actionPoints);
+@@ -1061,17 +1091,29 @@ void gmouse_handle_event(int mouseX, int mouseY, int mouseState)
                  break;
              }
  
@@ -402,7 +682,7 @@ index 73dfd7a..17f1450 100644
                          sharedFpsLimiter.mark();
  
                          get_input();
-@@ -1641,7 +1664,8 @@ int gmouse_3d_build_pick_frame(int x, int y, int menuItem, int width, int height
+@@ -1641,7 +1683,8 @@ int gmouse_3d_build_pick_frame(int x, int y, int menuItem, int width, int height
  
      int maxX = x + menuItemFrmWidth + arrowFrmWidth - 1;
      int maxY = y + menuItemFrmHeight - 1;
@@ -412,7 +692,7 @@ index 73dfd7a..17f1450 100644
  
      if (maxX < width) {
          menuItemFrmDest += arrowFrmWidth;
-@@ -1744,7 +1768,7 @@ int gmouse_3d_build_menu_frame(int x, int y, const int* menuItems, int menuItems
+@@ -1744,7 +1787,7 @@ int gmouse_3d_build_menu_frame(int x, int y, const int* menuItems, int menuItems
      gmouse_3d_menu_frame->yOffsets[0] = gmouse_3d_menu_frame_height - 1;
  
      int v60 = y + menuItemsLength * menuItemHeight - 1;
@@ -421,7 +701,7 @@ index 73dfd7a..17f1450 100644
      unsigned char* v22 = gmouse_3d_menu_frame_data;
      unsigned char* v58 = v22;
  
-@@ -2298,6 +2322,11 @@ static int gmouse_3d_move_to(int x, int y, int elevation, Rect* a4)
+@@ -2298,6 +2341,11 @@ static int gmouse_3d_move_to(int x, int y, int elevation, Rect* a4)
  // 0x445EB8
  static int gmouse_check_scrolling(int x, int y, int cursor)
  {
@@ -1075,17 +1355,35 @@ index 292bdf0..b114b0f 100644
 +
  } // namespace fallout
 diff --git a/src/game/map.cc b/src/game/map.cc
-index 737c258..ff23ec8 100644
+index 737c258..6aaba6b 100644
 --- a/src/game/map.cc
 +++ b/src/game/map.cc
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
  #include "game/map.h"
  
 +#include "pad.h"
++#include <algorithm>
  #include <stdio.h>
  #include <string.h>
  
-@@ -893,6 +894,10 @@ int map_load(char* file_name)
+@@ -43,6 +45,8 @@
+ 
+ namespace fallout {
+ 
++extern int padMapLoads;
++
+ static int map_age_dead_critters();
+ static void map_match_map_number();
+ static void map_display_draw(Rect* rect);
+@@ -884,6 +888,7 @@ int map_load(char* file_name)
+         stream = db_fopen(file_path, "rb");
+         if (stream != NULL) {
+             rc = map_load_file(stream);
++            padMapLoads++;
+             db_fclose(stream);
+         }
+ 
+@@ -893,6 +898,10 @@ int map_load(char* file_name)
          }
      }
  
@@ -1096,11 +1394,55 @@ index 737c258..ff23ec8 100644
      return rc;
  }
  
+@@ -1858,4 +1867,17 @@ static int map_read_MapData(MapHeader* ptr, DB_FILE* stream)
+     return 0;
+ }
+ 
++void padWideParts(unsigned char* out, int width, int height, int left, int top, unsigned char* view, void (*draw)(Rect*));
++
++void padMapSize(int* width, int* height)
++{
++    *width = rectGetWidth(&map_display_rect);
++    *height = rectGetHeight(&map_display_rect);
++}
++
++void padWide(unsigned char* out, int width, int height, int left, int top)
++{
++    padWideParts(out, width, height, left, top, display_buf, map_scroll_refresh_game);
++}
++
+ } // namespace fallout
 diff --git a/src/game/object.cc b/src/game/object.cc
-index e5adb7a..7e312a2 100644
+index e5adb7a..db022bb 100644
 --- a/src/game/object.cc
 +++ b/src/game/object.cc
-@@ -3607,7 +3607,9 @@ static void obj_insert(ObjectListNode* objectListNode)
+@@ -31,6 +31,8 @@
+ 
+ namespace fallout {
+ 
++extern int padFloatX, padFloatY;
++
+ static int obj_read_obj(Object* obj, DB_FILE* stream);
+ static int obj_load_func(DB_FILE* stream);
+ static void obj_fix_combat_cid_for_dude();
+@@ -2284,6 +2286,16 @@ bool obj_occupied(int tile, int elevation)
+     return false;
+ }
+ 
++// Whether one leaves the map there.
++bool padExitAt(int tile, int elevation)
++{
++    if (!hexGridTileIsValid(tile)) return false;
++    for (ObjectListNode* node = objectTable[tile]; node != NULL; node = node->next) {
++        if (node->obj->elevation == elevation && node->obj->pid >= 0x5000010 && node->obj->pid <= 0x5000017) return true;
++    }
++    return false;
++}
++
+ // 0x47D2F0
+ Object* obj_blocking_at(Object* a1, int tile, int elev)
+ {
+@@ -3607,7 +3619,9 @@ static void obj_insert(ObjectListNode* objectListNode)
                  }
  
                  if ((obj->flags & OBJECT_FLAT) == (objectListNode->obj->flags & OBJECT_FLAT)) {
@@ -1111,6 +1453,46 @@ index e5adb7a..7e312a2 100644
                      CacheEntry* a2;
                      Art* v12 = art_ptr_lock(obj->fid, &a2);
                      if (v12 != NULL) {
+@@ -4380,6 +4394,19 @@ static int obj_adjust_light(Object* obj, int a2, Rect* rect)
+ // 0x4801A0
+ static void obj_render_outline(Object* object, Rect* rect)
+ {
++    if (object->tile == -1 && (padFloatX != 0 || padFloatY != 0)) {
++        int floatX = padFloatX, floatY = padFloatY, sx = object->sx, sy = object->sy;
++        padFloatX = padFloatY = 0;
++        object->sx -= floatX;
++        object->sy -= floatY;
++        obj_render_outline(object, rect);
++        object->sx = sx;
++        object->sy = sy;
++        padFloatX = floatX;
++        padFloatY = floatY;
++        return;
++    }
++
+     CacheEntry* cacheEntry;
+     Art* art = art_ptr_lock(object->fid, &cacheEntry);
+     if (art == NULL) {
+@@ -4624,6 +4651,19 @@ static void obj_render_outline(Object* object, Rect* rect)
+ // 0x480868
+ static void obj_render_object(Object* object, Rect* rect, int light)
+ {
++    if (object->tile == -1 && (padFloatX != 0 || padFloatY != 0)) {
++        int floatX = padFloatX, floatY = padFloatY, sx = object->sx, sy = object->sy;
++        padFloatX = padFloatY = 0;
++        object->sx -= floatX;
++        object->sy -= floatY;
++        obj_render_object(object, rect, light);
++        object->sx = sx;
++        object->sy = sy;
++        padFloatX = floatX;
++        padFloatY = floatY;
++        return;
++    }
++
+     int type = FID_TYPE(object->fid);
+     if (art_get_disable(type)) {
+         return;
 diff --git a/src/game/protinst.cc b/src/game/protinst.cc
 index 6737e4b..1b0dc97 100644
 --- a/src/game/protinst.cc
@@ -1192,17 +1574,20 @@ index 74760fe..aaf5f8a 100644
                  } else {
                      if (index == 0 && scriptListExtent->length == 1) {
 diff --git a/src/game/tile.cc b/src/game/tile.cc
-index 97968b2..9e5a8d2 100644
+index 97968b2..512bda8 100644
 --- a/src/game/tile.cc
 +++ b/src/game/tile.cc
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,9 @@
  #include "game/tile.h"
  
 +#include <algorithm>
++#include <stdlib.h>
++#include <stdio.h>
++#include <vector>
  #include <assert.h>
  #include <limits.h>
  #include <string.h>
-@@ -191,6 +192,11 @@ static unsigned char tile_mask[512];
+@@ -191,6 +195,11 @@ static unsigned char tile_mask[512];
  // 0x668C04
  static unsigned char tile_grid[32 * 16];
  
@@ -1214,7 +1599,7 @@ index 97968b2..9e5a8d2 100644
  // 0x668E04
  static int tile_offy;
  
-@@ -499,6 +505,10 @@ int tile_set_center(int tile, int flags)
+@@ -499,8 +508,13 @@ int tile_set_center(int tile, int flags)
          return -1;
      }
  
@@ -1223,9 +1608,30 @@ index 97968b2..9e5a8d2 100644
 +    }
 +
      if ((flags & TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS) == 0) {
-         if (scroll_limiting_on) {
+-        if (scroll_limiting_on) {
++        // A finger may look around the whole map, however far from the hero.
++        if (scroll_limiting_on && !padPanning) {
              int tileScreenX;
-@@ -537,9 +547,9 @@ int tile_set_center(int tile, int flags)
+             int tileScreenY;
+             tile_coord(tile, &tileScreenX, &tileScreenY, map_elevation);
+@@ -520,7 +534,7 @@ int tile_set_center(int tile, int flags)
+             }
+         }
+ 
+-        if (scroll_blocking_on) {
++        if (scroll_blocking_on && !padPanning) {
+             if (obj_scroll_blocking_at(tile, map_elevation) == 0) {
+                 return -1;
+             }
+@@ -530,16 +544,16 @@ int tile_set_center(int tile, int flags)
+     int new_tile_x = grid_width - 1 - tile % grid_width;
+     int new_tile_y = tile / grid_width;
+ 
+-    if (borderInitialized) {
++    if (borderInitialized && !padPanning) {
+         if (new_tile_x <= tile_border.ulx || new_tile_x >= tile_border.lrx || new_tile_y <= tile_border.uly || new_tile_y >= tile_border.lry) {
+             return -1;
+         }
      }
  
      tile_y = new_tile_y;
@@ -1237,7 +1643,7 @@ index 97968b2..9e5a8d2 100644
  
      if (tile_x & 1) {
          tile_x -= 1;
-@@ -569,6 +579,63 @@ int tile_set_center(int tile, int flags)
+@@ -569,6 +583,232 @@ int tile_set_center(int tile, int flags)
      return 0;
  }
  
@@ -1252,24 +1658,64 @@ index 97968b2..9e5a8d2 100644
 +    return tile_num(x + 16 + sx * 32, y + 8 + sy * 24, map_elevation);
 +}
 +
++int padMapLoads = 0; // grows with every map
++
++// Where the level's makers let the view go: inside their line of markers.
++// Measured from tile 0.
++static Rect padLevel()
++{
++    static Rect box;
++    static int loads = -1, level = -1;
++    static std::vector<unsigned char> in;
++    int hero = obj_dude != nullptr ? obj_dude->tile : -1;
++    if (loads == padMapLoads && level == map_elevation && (hero < 0 || hero >= static_cast<int>(in.size()) || in[hero] != 0)) return box;
++    loads = padMapLoads;
++    level = map_elevation;
++    in.assign(40000, 0);
++    box = { 1 << 20, 1 << 20, -(1 << 20), -(1 << 20) };
++    std::vector<int> open;
++    if (hero >= 0 && hero < 40000) {
++        open.push_back(hero);
++        in[hero] = 1;
++    }
++    int x, y;
++    tile_coord(0, &x, &y, map_elevation);
++    int zeroX = x, zeroY = y;
++    for (size_t i = 0; i < open.size(); i++) {
++        tile_coord(open[i], &x, &y, map_elevation);
++        box.ulx = std::min(box.ulx, x - zeroX);
++        box.lrx = std::max(box.lrx, x - zeroX);
++        box.uly = std::min(box.uly, y - zeroY);
++        box.lry = std::max(box.lry, y - zeroY);
++        for (int k = 0; k < 6; k++) {
++            int tile = tile_num_in_direction(open[i], k, 1);
++            if (tile < 0 || tile >= 40000 || in[tile] != 0) continue;
++            x = grid_width - 1 - tile % grid_width;
++            y = tile / grid_width;
++            if (borderInitialized && (x <= tile_border.ulx || x >= tile_border.lrx || y <= tile_border.uly || y >= tile_border.lry)) continue;
++            in[tile] = 1;
++            if (obj_scroll_blocking_at(tile, map_elevation) == 0) continue;
++            open.push_back(tile);
++        }
++    }
++    if (getenv("PAD_LOG") != nullptr) printf("pad: level %zu tiles, %d x %d\n", open.size(), box.lrx - box.ulx, box.lry - box.uly);
++    return box;
++}
++
++// A finger may look at the whole level, however far from the hero.
 +static bool padMayGo(int sx, int sy)
 +{
-+    static int kept[3][3], keptTile = -1, keptHero = -1, keptLevel = -1;
-+    int hero = obj_dude != NULL ? obj_dude->tile : -1;
-+    if (keptTile != tile_center_tile || keptHero != hero || keptLevel != map_elevation) {
-+        keptTile = tile_center_tile;
-+        keptHero = hero;
-+        keptLevel = map_elevation;
-+        memset(kept, 0, sizeof(kept));
-+    }
-+    int& known = kept[sx + 1][sy + 1];
-+    if (known == 0) {
-+        int old = tile_center_tile, next = padNeighbour(sx, sy);
-+        if (next != -1) tile_set_center(next, 0);
-+        known = tile_center_tile != old ? 1 : 2;
-+        if (known == 1) tile_set_center(old, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
-+    }
-+    return known == 1;
++    int next = padNeighbour(sx, sy), x, y, oldX, oldY, zeroX, zeroY;
++    if (next == -1) return false;
++    tile_coord(next, &x, &y, map_elevation);
++    tile_coord(tile_center_tile, &oldX, &oldY, map_elevation);
++    tile_coord(0, &zeroX, &zeroY, map_elevation);
++    // At the grid's own end a step can lead nowhere.
++    if ((sx != 0 && (x - oldX) * sx <= 0) || (sy != 0 && (y - oldY) * sy <= 0)) return false;
++    Rect box = padLevel();
++    x -= zeroX;
++    y -= zeroY;
++    return (sx >= 0 || x >= box.ulx) && (sx <= 0 || x <= box.lrx) && (sy >= 0 || y >= box.uly) && (sy <= 0 || y <= box.lry);
 +}
 +
 +int padPanTiles(int dx, int dy)
@@ -1298,9 +1744,150 @@ index 97968b2..9e5a8d2 100644
 +    return moved;
 +}
 +
++// Looking elsewhere for a moment: for the wide picture when the phone is
++// zoomed out, and for a finger on a spot outside the engine's own view.
++struct PadEye {
++    int tile, x, y, offX, offY, squareX, squareY, squareOffX, squareOffY, shiftX, shiftY;
++};
++
++// Pointers lie at a place of the screen, not of the map.
++int padFloatX = 0, padFloatY = 0;
++
++static PadEye padBorrowedFrom;
++static int padBorrowTile = -1, padBorrowLevel = -1, padBorrowX = 0, padBorrowY = 0;
++
++static PadEye padEye()
++{
++    return { tile_center_tile, tile_x, tile_y, tile_offx, tile_offy, square_x, square_y, square_offx, square_offy, padShiftX, padShiftY };
++}
++
++static void padSetEye(const PadEye& e)
++{
++    tile_center_tile = e.tile;
++    tile_x = e.x;
++    tile_y = e.y;
++    tile_offx = e.offX;
++    tile_offy = e.offY;
++    square_x = e.squareX;
++    square_y = e.squareY;
++    square_offx = e.squareOffX;
++    square_offy = e.squareOffY;
++    padShiftX = e.shiftX;
++    padShiftY = e.shiftY;
++    tile_update_bounds_rect();
++}
++
++bool padLook(int dx, int dy)
++{
++    int tile = -1, x, y;
++    for (int k = 16; k >= 0 && tile == -1; k--) tile = tile_num(buf_width / 2 + dx * k / 16, buf_length / 2 + dy * k / 16, map_elevation);
++    if (tile == -1) return false;
++    tile_coord(tile, &x, &y, map_elevation);
++    x -= dx;
++    y -= dy;
++    PadEye e;
++    e.tile = tile;
++    e.shiftX = (buf_width - 32) / 2 - x;
++    e.shiftY = (buf_length - 16) / 2 - y;
++    e.x = grid_width - 1 - tile % grid_width;
++    e.y = tile / grid_width;
++    e.offX = x;
++    e.offY = y;
++    if (e.x & 1) {
++        e.x -= 1;
++        e.offX -= 32;
++    }
++    e.squareX = e.x / 2;
++    e.squareY = e.y / 2;
++    e.squareOffX = e.offX - 16;
++    e.squareOffY = e.offY - 2;
++    if (e.y & 1) {
++        e.squareOffY -= 12;
++        e.squareOffX -= 16;
++    }
++    padSetEye(e);
++    return true;
++}
++
++// Draws the map in parts into a picture of any size, whose corner lies at left,
++// top in the engine's view.
++void padWideParts(unsigned char* out, int width, int height, int left, int top, unsigned char* view, void (*draw)(Rect*))
++{
++    PadEye own = padEye();
++    std::vector<unsigned char> kept(view, view + buf_width * buf_length);
++    for (int y = 0; y < height; y += buf_length) {
++        for (int x = 0; x < width; x += buf_width) {
++            int w = std::min(buf_width, width - x), h = std::min(buf_length, height - y);
++            padSetEye(own);
++            bool there = padLook(left + x, top + y);
++            if (there) {
++                Rect all = { 0, 0, w - 1, h - 1 };
++                padFloatX = left + x;
++                padFloatY = top + y;
++                draw(&all);
++                padFloatX = padFloatY = 0;
++            }
++            for (int row = 0; row < h; row++) {
++                if (there) memcpy(out + (y + row) * width + x, view + row * buf_width, w);
++                else memset(out + (y + row) * width + x, 0, w);
++            }
++        }
++    }
++    padSetEye(own);
++    memcpy(view, kept.data(), kept.size());
++}
++
++bool padBorrow(int dx, int dy)
++{
++    padBorrowedFrom = padEye();
++    if (!padLook(dx, dy)) return false;
++    padBorrowTile = tile_center_tile;
++    padBorrowLevel = map_elevation;
++    padBorrowX = dx;
++    padBorrowY = dy;
++    tile_refresh_display();
++    return true;
++}
++
++// How far the engine's view is from where the player looks.
++bool padBorrowed(int* dx, int* dy)
++{
++    if (padBorrowTile != -1 && (padBorrowTile != tile_center_tile || padBorrowLevel != map_elevation)) padBorrowTile = -1;
++    *dx = padBorrowTile != -1 ? padBorrowX : 0;
++    *dy = padBorrowTile != -1 ? padBorrowY : 0;
++    return padBorrowTile != -1;
++}
++
++void padGiveBack()
++{
++    int dx, dy;
++    if (!padBorrowed(&dx, &dy)) return;
++    padBorrowTile = -1;
++    padSetEye(padBorrowedFrom);
++    tile_refresh_display();
++}
++
++void padEyeShift(int* x, int* y)
++{
++    *x = padShiftX;
++    *y = padShiftY;
++}
++
  // 0x49E138
  static void refresh_mapper(Rect* rect, int elevation)
  {
+diff --git a/src/game/worldmap.cc b/src/game/worldmap.cc
+index 701f1ea..a8aa064 100644
+--- a/src/game/worldmap.cc
++++ b/src/game/worldmap.cc
+@@ -3496,6 +3496,7 @@ void KillWorldWin()
+ {
+     if (wwin_flag) {
+         win_delete(world_win);
++        world_win = -1;
+         tbutntgl = 0;
+         wwin_flag = 0;
+         dropbtn = 0;
 diff --git a/src/int/movie.cc b/src/int/movie.cc
 index 6f7abf0..c7cc8ee 100644
 --- a/src/int/movie.cc
@@ -1579,7 +2166,7 @@ index 3f3fdc5..c3dd7f1 100644
      if (!dxinput_get_mouse_state(&mouseData)) {
          mouseData.x = 0;
 diff --git a/src/plib/gnw/svga.cc b/src/plib/gnw/svga.cc
-index 98f8b00..e139af7 100644
+index 98f8b00..66c448d 100644
 --- a/src/plib/gnw/svga.cc
 +++ b/src/plib/gnw/svga.cc
 @@ -1,5 +1,6 @@
@@ -1638,7 +2225,7 @@ index 98f8b00..e139af7 100644
 +    } else {
 +        SDL_RenderCopy(gSdlRenderer, gSdlTexture, NULL, NULL);
 +    }
-+    padEnd(gSdlRenderer);
++    padEnd(gSdlRenderer, gSdlTexture);
      SDL_RenderPresent(gSdlRenderer);
  }
  

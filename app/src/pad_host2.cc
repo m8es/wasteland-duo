@@ -212,7 +212,9 @@ void padHostTags(std::vector<PadTag>* tags, bool all)
         }
         Rect r;
         objectGetRect(o, &r);
-        if (r.right < 0 || r.bottom < 0 || r.left > screenGetWidth() || r.top > screenGetHeight() - kBarHeight) continue;
+        int beyondX, beyondY;
+        padBeyond(&beyondX, &beyondY);
+        if (r.right < -beyondX || r.bottom < -beyondY || r.left > screenGetWidth() + beyondX || r.top > screenGetHeight() - kBarHeight + beyondY) continue;
         tags->push_back({ (r.left + r.right) / 2, r.top, text, color });
     }
 }
@@ -360,6 +362,40 @@ int padHostPan(int dx, int dy)
 {
     gameMouseObjectsHide();
     return padPanTiles(dx, dy);
+}
+
+void padMapSize(int* width, int* height);
+void padWide(unsigned char* out, int width, int height, int left, int top);
+bool padBorrow(int dx, int dy);
+bool padBorrowed(int* dx, int* dy);
+void padGiveBack();
+
+bool padHostMapShown() { return isoShown(); }
+void padHostMapSize(int* width, int* height) { padMapSize(width, height); }
+bool padHostBorrow(int dx, int dy) { return padBorrow(dx, dy); }
+bool padHostBorrowed(int* dx, int* dy) { return padBorrowed(dx, dy); }
+void padHostGiveBack() { padGiveBack(); }
+
+void padHostWide(int width, int height, int left, int top, std::vector<unsigned int>* pixels)
+{
+    static std::vector<unsigned char> wide;
+    size_t size = static_cast<size_t>(width) * height;
+    wide.resize(size);
+    pixels->resize(size);
+    padWide(wide.data(), width, height, left, top);
+    unsigned int colors[256];
+    const SDL_Color* c = gSdlSurface->format->palette->colors;
+    for (int i = 0; i < 256; i++) colors[i] = 0xFF000000u | c[i].r << 16 | c[i].g << 8 | c[i].b;
+    for (size_t i = 0; i < size; i++) (*pixels)[i] = colors[wide[i]];
+}
+
+void padHostOverMap(std::vector<SDL_Rect>* windows)
+{
+    for (int i = 1; i < padWindowCount(); i++) {
+        Window* w = padWindowAt(i);
+        if (w->id == PAD_ISO || (w->flags & WINDOW_HIDDEN) != 0) continue;
+        windows->push_back({ PAD_LEFT(w->rect), PAD_TOP(w->rect), PAD_RIGHT(w->rect) - PAD_LEFT(w->rect) + 1, PAD_BOTTOM(w->rect) - PAD_TOP(w->rect) + 1 });
+    }
 }
 
 void padHostWalkMode() { gameMouseSetMode(GAME_MOUSE_MODE_MOVE); }
@@ -514,6 +550,11 @@ void padHostTest(const char* what, int a, int b)
     };
     if (what[0] == 'g') {
         give(gDude, a, b);
+        return;
+    }
+    if (what[0] == 't') {
+        MapTransition way = { static_cast<decltype(MapTransition::map)>(a), static_cast<decltype(MapTransition::elevation)>(b), -1, static_cast<decltype(MapTransition::rotation)>(0) };
+        mapSetTransition(&way);
         return;
     }
     if (what[0] == 'h') {

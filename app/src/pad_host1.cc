@@ -215,7 +215,9 @@ void padHostTags(std::vector<PadTag>* tags, bool all)
         }
         Rect r;
         obj_bound(o, &r);
-        if (r.lrx < 0 || r.lry < 0 || r.ulx > screenGetWidth() || r.uly > screenGetHeight() - kBarHeight) continue;
+        int beyondX, beyondY;
+        padBeyond(&beyondX, &beyondY);
+        if (r.lrx < -beyondX || r.lry < -beyondY || r.ulx > screenGetWidth() + beyondX || r.uly > screenGetHeight() - kBarHeight + beyondY) continue;
         tags->push_back({ (r.ulx + r.lrx) / 2, r.uly, text, color });
     }
 }
@@ -364,6 +366,40 @@ int padHostPan(int dx, int dy)
 {
     gmouse_3d_off();
     return padPanTiles(dx, dy);
+}
+
+void padMapSize(int* width, int* height);
+void padWide(unsigned char* out, int width, int height, int left, int top);
+bool padBorrow(int dx, int dy);
+bool padBorrowed(int* dx, int* dy);
+void padGiveBack();
+
+bool padHostMapShown() { return isoShown(); }
+void padHostMapSize(int* width, int* height) { padMapSize(width, height); }
+bool padHostBorrow(int dx, int dy) { return padBorrow(dx, dy); }
+bool padHostBorrowed(int* dx, int* dy) { return padBorrowed(dx, dy); }
+void padHostGiveBack() { padGiveBack(); }
+
+void padHostWide(int width, int height, int left, int top, std::vector<unsigned int>* pixels)
+{
+    static std::vector<unsigned char> wide;
+    size_t size = static_cast<size_t>(width) * height;
+    wide.resize(size);
+    pixels->resize(size);
+    padWide(wide.data(), width, height, left, top);
+    unsigned int colors[256];
+    const SDL_Color* c = gSdlSurface->format->palette->colors;
+    for (int i = 0; i < 256; i++) colors[i] = 0xFF000000u | c[i].r << 16 | c[i].g << 8 | c[i].b;
+    for (size_t i = 0; i < size; i++) (*pixels)[i] = colors[wide[i]];
+}
+
+void padHostOverMap(std::vector<SDL_Rect>* windows)
+{
+    for (int i = 1; i < padWindowCount(); i++) {
+        Window* w = padWindowAt(i);
+        if (w->id == PAD_ISO || (w->flags & WINDOW_HIDDEN) != 0) continue;
+        windows->push_back({ PAD_LEFT(w->rect), PAD_TOP(w->rect), PAD_RIGHT(w->rect) - PAD_LEFT(w->rect) + 1, PAD_BOTTOM(w->rect) - PAD_TOP(w->rect) + 1 });
+    }
 }
 
 void padHostWalkMode() { gmouse_3d_set_mode(GAME_MOUSE_MODE_MOVE); }
@@ -517,6 +553,11 @@ void padHostTest(const char* what, int a, int b)
     };
     if (what[0] == 'g') {
         give(obj_dude, a, b);
+        return;
+    }
+    if (what[0] == 't') {
+        MapTransition way = { a, b, -1, 0 };
+        map_leave_map(&way);
         return;
     }
     if (what[0] == 'h') {
