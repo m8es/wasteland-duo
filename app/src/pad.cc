@@ -258,6 +258,8 @@ namespace {
         track = kIdle;
     }
 
+    void lootBack();
+    void lootRoll(float x, float y, float by);
     // The loot window, pad_loot_ui.h.
     bool lootOpen();
     void lootDown(SDL_FingerID id, float x, float y);
@@ -741,6 +743,10 @@ namespace {
             return;
         }
         if (!down) return;
+        if (lootOpen()) {
+            if (button == SDL_CONTROLLER_BUTTON_B || button == SDL_CONTROLLER_BUTTON_START) lootBack();
+            return;
+        }
         PadScene scene = padHostScene();
         bool map = scene == kSceneMap || scene == kSceneTurn;
         if (menuOpen) {
@@ -830,6 +836,10 @@ namespace {
         }
         if (control.rx != 0 || control.ry != 0) {
             control.usedAt = now;
+            if (lootOpen()) {
+                lootRoll(control.x, control.y, control.ry * 900 * unit * dt);
+                return;
+            }
             control.scrollX += control.rx * 700 * dt;
             control.scrollY += control.ry * 700 * dt;
             if (padHostScene() != kSceneWorld) {
@@ -1391,7 +1401,18 @@ namespace {
                 script.until = now + 90;
                 found = true;
             };
-            if (word[0] == 'k') {
+            if (lv.open) {
+                std::string wanted = arg;
+                std::replace(wanted.begin(), wanted.end(), '_', ' ');
+                for (const LootButton& b : lv.buttons) {
+                    if (!found && b.words == wanted) push(b.r);
+                }
+                for (int side = 0; side < 2; side++) {
+                    for (size_t i = 0; i < lv.cards[side].size() && i < lv.order[side].size(); i++) {
+                        if (!found && lv.loot.side[side][lv.order[side][i]].name == wanted) push(lv.cards[side][i]);
+                    }
+                }
+            } else if (word[0] == 'k') {
                 for (const Knob& knob : knobs) {
                     if (!found && strcmp(knob.label, arg) == 0) push(knob.rect);
                 }
@@ -1473,7 +1494,7 @@ namespace {
             SDL_zero(event);
             event.type = a > 0 ? SDL_APP_DIDENTERFOREGROUND : SDL_APP_WILLENTERBACKGROUND;
             SDL_PushEvent(&event);
-        } else if (strcmp(word, "give") == 0 || strcmp(word, "travel") == 0 || strcmp(word, "bodies") == 0 || strcmp(word, "place") == 0 || strcmp(word, "hurt") == 0) {
+        } else if (strcmp(word, "give") == 0 || strcmp(word, "travel") == 0 || strcmp(word, "bodies") == 0 || strcmp(word, "place") == 0 || strcmp(word, "hurt") == 0 || strcmp(word, "shop") == 0) {
             padHostTest(word, static_cast<int>(a), static_cast<int>(b));
         } else if (strcmp(word, "loot") == 0) {
             // A button of the loot window: loot 2; or a card: loot card 0 3
@@ -1568,6 +1589,10 @@ bool padEvent(const SDL_Event& event)
         return true;
     case SDL_FINGERUP:
         fingerUp(event.tfinger.fingerId, x, y);
+        return true;
+    case SDL_KEYDOWN:
+        if (!lv.open) return false;
+        if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) lootBack();
         return true;
     case SDL_CONTROLLERDEVICEADDED:
         SDL_GameControllerOpen(event.cdevice.which);
@@ -1985,11 +2010,22 @@ void padHurt(int damage, bool hero)
     if (active && damage > 0) padPhoneBump(hero ? 1 : 0);
 }
 
+static std::string heardWords;
+
+std::string padHeard()
+{
+    std::string words;
+    words.swap(heardWords);
+    return words;
+}
+
 void padNote(const char* text)
 {
     if (!active || text == nullptr) return;
     std::string words = plain(text);
     if (words.empty()) return;
+    heardWords += (heardWords.empty() ? "" : "  ") + words;
+    if (heardWords.size() > 300) heardWords.erase(0, heardWords.size() - 300);
     // Lines that come together stay together.
     Uint32 now = SDL_GetTicks();
     static Uint32 last = 0;
@@ -2082,6 +2118,13 @@ void padLootSay(const std::string& words)
 {
     lv.words = words;
     lv.wordsUntil = SDL_GetTicks() + 3500;
+}
+
+void padLootAway(bool away)
+{
+    lv.open = !away;
+    lv.down = false;
+    lv.wishes.clear();
 }
 
 void padLootHide()

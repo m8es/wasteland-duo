@@ -915,7 +915,7 @@ index 48b4deb..bbfda26 100644
              continue;
          }
 diff --git a/src/inventory.cc b/src/inventory.cc
-index e047fec..dd9c7fa 100644
+index e047fec..e9763cd 100644
 --- a/src/inventory.cc
 +++ b/src/inventory.cc
 @@ -1,5 +1,8 @@
@@ -927,7 +927,163 @@ index e047fec..dd9c7fa 100644
  #include <assert.h>
  #include <stdio.h>
  #include <string.h>
-@@ -1781,7 +1784,7 @@ void inventoryOpen()
+@@ -1645,7 +1648,13 @@ FrmId inventoryComputeCritterFrmId(Object* critter, const ProtoId& baseProtoId,
+         }
+     }
+ 
+-    return CritterFrmId(inventoryFrameId, anim, animationCode, rotation);
++    // Some bodies have no picture with this weapon: empty hands rather than an
++    // invisible hero.
++    const FrmId withWeapon = CritterFrmId(inventoryFrameId, anim, animationCode, rotation);
++    if (padActive() && animationCode != WeaponAnimation::None && !withWeapon.exist()) {
++        return CritterFrmId(inventoryFrameId, anim, WeaponAnimation::None, rotation);
++    }
++    return withWeapon;
+ }
+ 
+ // inventory_msg_init
+@@ -1727,7 +1736,139 @@ void inventoryOpen()
+     inventorySetCursor(INVENTORY_WINDOW_CURSOR_HAND);
+     ScopedGameMode gm(GameMode::kInventory);
+ 
+-    for (;;) {
++    if (padActive()) {
++        PadBagOps ops;
++        Object** place[3] = { &gInventoryLeftHandItem, &gInventoryRightHandItem, &gInventoryArmor };
++        ops.worn = [&](int slot) { return *place[slot]; };
++        ops.hand = [] { return interfaceGetCurrentHand() == HAND_RIGHT ? 1 : 0; };
++        auto settle = [] {
++            _adjust_fid();
++            Object* held = interfaceGetCurrentHand() == HAND_RIGHT ? gInventoryRightHandItem : gInventoryLeftHandItem;
++            if (_inven_dude == gDude && held != nullptr) _inven_update_lighting(held);
++        };
++        ops.equip = [&](Object* item, int slot) {
++            Object* old = *place[slot];
++            if (slot < 2) {
++                _switch_hand(item, place[slot], nullptr, 0);
++            } else {
++                if (!scriptHooks_InventoryMove(HOOK_INVENTORYMOVE_ARMOR_SLOT, item, old)) return false;
++                itemRemoveWithReason(_inven_dude, item, 1, RemoveInventoryObjectHookReason::EquipArmor);
++                gInventoryArmor = nullptr;
++                if (old != nullptr && itemAdd(_inven_dude, old, 1) != 0) {
++                    gInventoryArmor = old;
++                    itemAdd(_inven_dude, item, 1);
++                    return false;
++                }
++                adjustCritterStatsOnArmorChange(_stack[0], old, item);
++                gInventoryArmor = item;
++            }
++            settle();
++            return *place[slot] == item;
++        };
++        ops.unequip = [&](int slot) {
++            Object* item = *place[slot];
++            if (item == nullptr || !scriptHooks_InventoryMove(HOOK_INVENTORYMOVE_MAIN_BACKPACK, item, nullptr)) return false;
++            *place[slot] = nullptr;
++            if (itemAdd(_inven_dude, item, 1) != 0) {
++                *place[slot] = item;
++                return false;
++            }
++            if (slot == 2) adjustCritterStatsOnArmorChange(_stack[0], item, nullptr);
++            settle();
++            return true;
++        };
++        ops.use = [&](Object* item, int slot) {
++            if (itemGetType(item) == ITEM_TYPE_DRUG) {
++                if (drugItemTakeDrug(_stack[0], item) == USE_ITEM_RESULT_REMOVE) {
++                    if (slot >= 0) {
++                        *place[slot] = nullptr;
++                    } else {
++                        itemRemoveWithReason(_inven_dude, item, 1, RemoveInventoryObjectHookReason::ConsumeDrug);
++                    }
++                    _obj_connect(item, gDude->tile, gDude->elevation, nullptr);
++                    objectDestroy(item);
++                }
++                interfaceRenderHitPoints(true);
++            } else {
++                if (slot < 0) itemRemoveWithReason(_inven_dude, item, 1, RemoveInventoryObjectHookReason::UseObj);
++                UseItemResultCode useResult = _obj_action_can_use(item) ? objectUseItemInternal(_stack[0], item) : objectUseItemOnInternal(_stack[0], _stack[0], item);
++                if (useResult == USE_ITEM_RESULT_REMOVE) {
++                    if (slot >= 0) *place[slot] = nullptr;
++                    _obj_connect(item, gDude->tile, gDude->elevation, nullptr);
++                    objectDestroy(item);
++                } else if (slot < 0) {
++                    itemAdd(_inven_dude, item, 1);
++                }
++            }
++            settle();
++        };
++        ops.drop = [&](Object* item, int slot, int count) {
++            if (!scriptHooks_InventoryMove(HOOK_INVENTORYMOVE_GROUND, item, nullptr)) return false;
++            if (slot >= 0) {
++                if (slot == 2) adjustCritterStatsOnArmorChange(_stack[0], item, nullptr);
++                itemAdd(_inven_dude, item, 1);
++                *place[slot] = nullptr;
++                count = 1;
++            }
++            Inventory* bag = &(_inven_dude->data.inventory);
++            int at = 0;
++            while (at < bag->length && bag->items[at].item != item) at++;
++            if (at >= bag->length) return false;
++            if (ProtoId(item) == ItemProtoTypeId::Money) {
++                if (count > 1) {
++                    if (itemRemoveWithReason(_inven_dude, item, count - 1, RemoveInventoryObjectHookReason::InventoryDropCaps) != 0) return false;
++                    if (at >= bag->length || ProtoId(bag->items[at].item) != ItemProtoTypeId::Money) {
++                        itemAdd(_inven_dude, item, count - 1);
++                        return false;
++                    }
++                    item = bag->items[at].item;
++                }
++                itemSetMoney(item, count);
++                objectDrop(_inven_dude, item);
++            } else {
++                if (explosiveIsActiveExplosive(item)) {
++                    _dropped_explosive = 1;
++                    _dropped_explosive_owner = _inven_dude;
++                    count = 1;
++                }
++                for (int index = 0; index < count && at < bag->length; index++) {
++                    if (index > 0 && !scriptHooks_InventoryMove(HOOK_INVENTORYMOVE_GROUND, bag->items[at].item, nullptr)) break;
++                    objectDrop(_inven_dude, bag->items[at].item);
++                }
++            }
++            settle();
++            return true;
++        };
++        ops.unload = [&](Object* item, int slot) {
++            if (slot < 0) itemRemoveWithReason(_inven_dude, item, 1, RemoveInventoryObjectHookReason::UnloadWeapon);
++            inventoryUnloadWeaponToOwner(_inven_dude, item);
++            if (slot < 0) itemAdd(_inven_dude, item, 1);
++        };
++        ops.reload = [&](Object* item, int slot, Object* ammo) {
++            if (!scriptHooks_InventoryMove(HOOK_INVENTORYMOVE_WEAPON_RELOAD, ammo, item)) return false;
++            if (slot < 0) itemRemoveQuietly(_inven_dude, item, 1);
++            int rc = weaponReload(item, ammo);
++            if (rc == 0) {
++                itemRemoveQuietly(_inven_dude, ammo, 1);
++                objectDestroy(ammo);
++            }
++            if (slot < 0) itemAdd(_inven_dude, item, 1);
++            if (rc == -1) return false;
++            soundPlayFile(sfxBuildWeaponName(WeaponSoundEffect::Ready, item, HIT_MODE_RIGHT_WEAPON_PRIMARY, nullptr));
++            return true;
++        };
++        ops.move = [](Object* from, Object* to, Object* item, int count) {
++            if (to != _inven_dude && !scriptHooks_InventoryMove(HOOK_INVENTORYMOVE_CONTAINER, item, to)) return false;
++            return itemMove(from, to, item, count) == 0;
++        };
++        ops.stats = [] {
++            return "HP " + std::to_string(critterGetStat(_stack[0], STAT_CURRENT_HIT_POINTS)) + " / " + std::to_string(critterGetStat(_stack[0], STAT_MAXIMUM_HIT_POINTS)) + "    ARMOR CLASS " + std::to_string(critterGetStat(_stack[0], STAT_ARMOR_CLASS)) + "    CAPS " + std::to_string(itemGetTotalCaps(_stack[0]));
++        };
++        ops.stop = [] { return _game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE || gameGetState() == GameState::DialogRequested; };
++        padHostBag(ops);
++    }
++
++    while (!padActive()) {
+         int keyCode = inputGetInput();
+         MouseButtonEvent mouseEvent = mouseGetEvent();
+         InventoryScrollerDisplayContext inventoryScrollerContext { INVENTORY_WINDOW_TYPE_NORMAL, nullptr };
+@@ -1781,7 +1922,7 @@ void inventoryOpen()
                  }
              } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
                  if ((keyCode >= 1000 && keyCode < 1000 + inventoryLayout.visibleSlots) || keyCode == INVENTORY_HAND_RIGHT_KEY || keyCode == INVENTORY_HAND_LEFT_KEY || keyCode == INVENTORY_ARMOR_KEY) {
@@ -936,7 +1092,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_NORMAL);
                      } else {
                          _inven_pickup(keyCode, _stack_offset[_curr_stack]);
-@@ -3287,7 +3290,7 @@ void inventoryOpenUseItemOn(Object* targetObj)
+@@ -3287,7 +3428,7 @@ void inventoryOpenUseItemOn(Object* targetObj)
                  }
              } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
                  if (keyCode >= 1000 && keyCode < 1000 + gInventorySlotsCount) {
@@ -945,7 +1101,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_USE_ITEM_ON);
                      } else {
                          int inventoryItemIndex = _pud->length - (_stack_offset[_curr_stack] + keyCode - 1000 + 1);
-@@ -4529,7 +4532,7 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
+@@ -4529,7 +4670,7 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
      ItemType itemType = itemGetType(item);
  
      MouseButtonEvent mouseEvent;
@@ -954,7 +1110,7 @@ index e047fec..dd9c7fa 100644
          inputGetInput();
  
          if (inventoryWindowType == INVENTORY_WINDOW_TYPE_NORMAL) {
-@@ -4639,7 +4642,7 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
+@@ -4639,7 +4780,7 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
      int inventoryWindowX = windowRect.left;
      int inventoryWindowY = windowRect.top;
  
@@ -963,7 +1119,7 @@ index e047fec..dd9c7fa 100644
              windowWidth + inventoryWindowX,
              windowHeight + inventoryWindowY)
          == -1) {
-@@ -4669,11 +4672,16 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
+@@ -4669,11 +4810,16 @@ static void inventoryWindowOpenContextMenu(int keyCode, int inventoryWindowType)
          -1, -1, -1, -1,
          cursorData->frmData, cursorData->frmData,
          nullptr, BUTTON_FLAG_TRANSPARENT);
@@ -982,7 +1138,7 @@ index e047fec..dd9c7fa 100644
          inputGetInput();
  
          if (inventoryWindowType == INVENTORY_WINDOW_TYPE_NORMAL) {
-@@ -5054,7 +5062,30 @@ int inventoryOpenLooting(Object* looter, Object* target)
+@@ -5054,7 +5200,30 @@ int inventoryOpenLooting(Object* looter, Object* target)
      bool isCaughtStealing = false;
      int stealingXp = 0;
      int stealingXpBonus = 10;
@@ -1014,7 +1170,7 @@ index e047fec..dd9c7fa 100644
          if (_game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
              break;
          }
-@@ -5181,7 +5212,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+@@ -5181,7 +5350,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
                  }
              } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
                  if (keyCode >= 1000 && keyCode < 1000 + gInventorySlotsCount) {
@@ -1023,7 +1179,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          int slotIndex = keyCode - 1000;
-@@ -5207,7 +5238,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+@@ -5207,7 +5376,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
                          keyCode = -1;
                      }
                  } else if (keyCode >= 2000 && keyCode < 2000 + gInventorySlotsCount) {
@@ -1032,7 +1188,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          int slotIndex = keyCode - 2000;
-@@ -5232,7 +5263,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
+@@ -5232,7 +5401,7 @@ int inventoryOpenLooting(Object* looter, Object* target)
                      }
                  } else if ((keyCode == PARTY_WEAPON_SLOT_KEY || keyCode == PARTY_ARMOR_SLOT_KEY)
                      && hasPartySlots()) {
@@ -1041,7 +1197,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          handlePartySlotPickup(keyCode == PARTY_WEAPON_SLOT_KEY ? InvenSlot::RightHand : InvenSlot::Armor);
-@@ -5864,6 +5895,11 @@ static void barterDisplayTables(int win, Object* leftTable, Object* rightTable,
+@@ -5864,6 +6033,11 @@ static void barterDisplayTables(int win, Object* leftTable, Object* rightTable,
  
  static bool _ctrl_pressed()
  {
@@ -1053,7 +1209,42 @@ index e047fec..dd9c7fa 100644
      const Uint8* keyboardState = SDL_GetKeyboardState(nullptr);
      return keyboardState[SDL_SCANCODE_LCTRL] || keyboardState[SDL_SCANCODE_RCTRL];
  }
-@@ -6096,7 +6132,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -5960,7 +6134,33 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+     }
+ 
+     int keyCode = -1;
+-    for (;;) {
++    if (padActive()) {
++        PadTradeOps ops;
++        ops.npc = barterer;
++        ops.mine = playerTable;
++        ops.theirs = bartererTable;
++        ops.gift = gGameDialogSpeakerIsPartyMember;
++        ops.move = [](Object* from, Object* to, Object* item, int count) { return itemMoveForce(from, to, item, count) == 0; };
++        ops.price = [&] {
++            gBarterFinalModifier = barterMod + barterReactionModifier;
++            return gGameDialogSpeakerIsPartyMember ? std::pair<int, int>(0, 0) : barterComputeTablesValue(_inven_dude, barterer, true);
++        };
++        ops.markup = [&] {
++            // As in barterComputeTablesValue.
++            double perkBonus = perkHasRank(gDude, PERK_MASTER_TRADER) ? perkGetMasterTraderBonus() : 0.0;
++            double mult = std::max((barterMod + barterReactionModifier + 100.0 - perkBonus) * 0.01, 0.0099999998);
++            return mult * 2.0 * (160.0 + skillGetValue(barterer, SKILL_BARTER)) / (160.0 + partyGetBestSkillValue(SKILL_BARTER));
++        };
++        ops.weigh = [](Object* table) { return objectGetInventoryWeight(table); };
++        ops.deal = [&] { return barterAttemptTransaction(_inven_dude, playerTable, barterer, bartererTable) == 0; };
++        if (barterReactionModifier > -30) padHostTrade(ops);
++        if (_game_user_wants_to_quit == GAME_QUIT_REQUEST_NONE) {
++            itemMoveAll(bartererTable, barterer);
++            itemMoveAll(playerTable, gDude);
++            gameDialogEndBarter();
++        }
++    }
++    while (!padActive()) {
+         if (keyCode == KEY_ESCAPE || _game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
+             break;
+         }
+@@ -6096,7 +6296,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                  }
              } else if ((mouseEvent & MouseButtonEvent::LeftButtonDown) != MouseButtonEvent::None) {
                  if (keyCode >= 1000 && keyCode <= 1000 + gInventorySlotsCount) {
@@ -1062,7 +1253,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          barterDisplayTables(win, playerTable, nullptr, -1);
                      } else {
-@@ -6115,7 +6151,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -6115,7 +6315,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                      keyCode = -1;
                  } else if (keyCode >= 2000 && keyCode <= 2000 + gInventorySlotsCount) {
                      // merchant inventory
@@ -1071,7 +1262,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          barterDisplayTables(win, nullptr, bartererTable, -1);
                      } else {
-@@ -6133,7 +6169,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -6133,7 +6333,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                      keyCode = -1;
                  } else if (keyCode >= 2300 && keyCode <= 2300 + gInventorySlotsCount) {
                      // player table (offer)
@@ -1080,7 +1271,7 @@ index e047fec..dd9c7fa 100644
                          inventoryWindowOpenContextMenu(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          barterDisplayTables(win, playerTable, nullptr, -1);
                      } else {
-@@ -6151,7 +6187,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
+@@ -6151,7 +6351,7 @@ void barterProcessUI(int win, Object* barterer, Object* playerTable, Object* bar
                      keyCode = -1;
                  } else if (keyCode >= 2400 && keyCode <= 2400 + gInventorySlotsCount) {
                      // merchant table (offer)
@@ -1328,7 +1519,7 @@ index 0ecdcac..5b13a1c 100644
 +
  } // namespace fallout
 diff --git a/src/map_edge.cc b/src/map_edge.cc
-index 5ccb6fa..90dfe44 100644
+index 5ccb6fa..d4d62fc 100644
 --- a/src/map_edge.cc
 +++ b/src/map_edge.cc
 @@ -1,4 +1,5 @@
@@ -1337,17 +1528,22 @@ index 5ccb6fa..90dfe44 100644
  
  #include "db.h"
  #include "debug.h"
-@@ -404,7 +405,8 @@ bool mapEdgeIsMapperMode()
+@@ -404,6 +405,14 @@ bool mapEdgeIsMapperMode()
  bool mapEdgeIsEnabled()
  {
      // Enforced when data is loaded, we're not editing in the mapper, and the user enabled it.
--    return edgeDataLoaded && !mapperMode && settings.ui.edg_support && !settings.ui.ignore_map_edges;
 +    // On the phone a finger looks around the whole level.
-+    return !padActive() && edgeDataLoaded && !mapperMode && settings.ui.edg_support && !settings.ui.ignore_map_edges;
++    return !padActive() && mapEdgeIsKnown();
++}
++
++// Where the game itself puts the view (a new map, a script) still goes by the
++// edges: their maps may start outside the old borders, which would refuse it.
++bool mapEdgeIsKnown()
++{
+     return edgeDataLoaded && !mapperMode && settings.ui.edg_support && !settings.ui.ignore_map_edges;
  }
  
- void mapEdgeUpgradeToVersion2()
-@@ -525,6 +527,8 @@ void mapEdgeRecalc()
+@@ -525,6 +534,8 @@ void mapEdgeRecalc()
      }
  }
  
@@ -1356,7 +1552,7 @@ index 5ccb6fa..90dfe44 100644
  bool mapEdgeComputeVisibleArea(MapElevation elevation, Rect* outRect)
  {
      if (!mapEdgeIsEnabled()) return false;
-@@ -551,6 +555,14 @@ bool mapEdgeComputeVisibleArea(MapElevation elevation, Rect* outRect)
+@@ -551,6 +562,14 @@ bool mapEdgeComputeVisibleArea(MapElevation elevation, Rect* outRect)
      outRect->top = zone->pixelRect.top - screenOriginY;
      outRect->bottom = zone->pixelRect.bottom - screenOriginY;
  
@@ -1371,6 +1567,18 @@ index 5ccb6fa..90dfe44 100644
      gMapVisibleArea = *outRect;
  
      return true;
+diff --git a/src/map_edge.h b/src/map_edge.h
+index cc24123..e97cb92 100644
+--- a/src/map_edge.h
++++ b/src/map_edge.h
+@@ -69,6 +69,7 @@ bool mapEdgeIsMapperMode();
+ // True when edge constraints are actively enforced: data loaded, not in mapper-editing mode,
+ // and enabled by user settings (edg_support on, ignore_map_edges off).
+ bool mapEdgeIsEnabled();
++bool mapEdgeIsKnown();
+ 
+ // Marks edge data as version 2 so squareRect/clipSides are written on save.
+ void mapEdgeUpgradeToVersion2();
 diff --git a/src/mouse.cc b/src/mouse.cc
 index c98584a..5b9dbfb 100644
 --- a/src/mouse.cc
@@ -1616,7 +1824,7 @@ index b41c167..5146048 100644
      ++framesPresented;
  }
 diff --git a/src/tile.cc b/src/tile.cc
-index fa09f60..5e99556 100644
+index fa09f60..2995a1e 100644
 --- a/src/tile.cc
 +++ b/src/tile.cc
 @@ -5,6 +5,9 @@
@@ -1641,9 +1849,12 @@ index fa09f60..5e99556 100644
  // 0x66BDF8 tile_offy
  static int _tile_offy;
  
-@@ -560,6 +568,9 @@ int tileSetCenter(int tile, int flags)
+@@ -558,8 +566,11 @@ int tileSetCenter(int tile, int flags)
+         return -1;
+     }
  
-     const bool edgeActive = mapEdgeIsEnabled();
+-    const bool edgeActive = mapEdgeIsEnabled();
++    const bool edgeActive = mapEdgeIsKnown() && !padPanning;
      const bool isScroll = flags == 0;
 +    if (!padPanning && (flags & TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS) != 0) {
 +        padShiftX = padShiftY = 0;
@@ -1690,7 +1901,7 @@ index fa09f60..5e99556 100644
  
      if (tile_x & 1) {
          _tile_x -= 1;
-@@ -655,6 +667,231 @@ int tileSetCenter(int tile, int flags)
+@@ -655,6 +667,248 @@ int tileSetCenter(int tile, int flags)
      return 0;
  }
  
@@ -1715,7 +1926,7 @@ index fa09f60..5e99556 100644
 +    static int loads = -1, level = -1;
 +    static std::vector<unsigned char> in;
 +    int hero = gDude != nullptr ? gDude->tile : -1;
-+    if (loads == padMapLoads && level == static_cast<int>(gElevation) && (hero < 0 || hero >= static_cast<int>(in.size()) || in[hero] != 0)) return box;
++    if (loads == padMapLoads && level == static_cast<int>(gElevation) && (hero < 0 || hero >= static_cast<int>(in.size()) || in[hero] == 1)) return box;
 +    loads = padMapLoads;
 +    level = static_cast<int>(gElevation);
 +    in.assign(40000, 0);
@@ -1728,23 +1939,40 @@ index fa09f60..5e99556 100644
 +    int x, y;
 +    tileToScreenXY(0, &x, &y);
 +    int zeroX = x, zeroY = y;
-+    for (size_t i = 0; i < open.size(); i++) {
-+        tileToScreenXY(open[i], &x, &y);
-+        box.left = std::min(box.left, x - zeroX);
-+        box.right = std::max(box.right, x - zeroX);
-+        box.top = std::min(box.top, y - zeroY);
-+        box.bottom = std::max(box.bottom, y - zeroY);
++    // A hero put right between the markers, as some maps do at their start,
++    // would see next to nothing: then the whole grid counts.
++    bool fenced = true;
++    for (size_t i = 0; i < open.size() || (fenced && open.size() < 1000); i++) {
++        if (i == open.size()) {
++            if (open.empty()) break;
++            fenced = false;
++            open.resize(1);
++            in.assign(40000, 0);
++            in[open[0]] = 1;
++            i = 0;
++        }
++        // Only where there is ground: nobody gets lost in the dark around it.
++        int ground = gTileSquares[gElevation]->tileFid[open[i] / 400 * 100 + open[i] % 200 / 2] & 0xFFF;
++        if (i == 0 || ground > 1) {
++            tileToScreenXY(open[i], &x, &y);
++            box.left = std::min(box.left, x - zeroX);
++            box.right = std::max(box.right, x - zeroX);
++            box.top = std::min(box.top, y - zeroY);
++            box.bottom = std::max(box.bottom, y - zeroY);
++        }
 +        for (int k = 0; k < 6; k++) {
 +            int tile = tileGetTileInDirection(open[i], static_cast<Rotation>(k), 1);
 +            if (tile < 0 || tile >= 40000 || in[tile] != 0) continue;
 +            x = gHexGridWidth - 1 - tile % gHexGridWidth;
 +            y = tile / gHexGridWidth;
 +            if (gTileBorderInitialized && (x <= gTileBorderMinX || x >= gTileBorderMaxX || y <= gTileBorderMinY || y >= gTileBorderMaxY)) continue;
++            in[tile] = 2;
++            if (fenced && _obj_scroll_blocking_at(tile, gElevation) == 0) continue;
 +            in[tile] = 1;
-+            if (_obj_scroll_blocking_at(tile, gElevation) == 0) continue;
 +            open.push_back(tile);
 +        }
 +    }
++    if (!fenced) loads = -1; // looked at again as soon as the hero stands elsewhere
 +    if (getenv("PAD_LOG") != nullptr) printf("pad: level %zu tiles, %d x %d\n", open.size(), box.right - box.left, box.bottom - box.top);
 +    return box;
 +}

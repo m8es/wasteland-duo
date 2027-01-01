@@ -15,11 +15,16 @@
         kLootMore,
         kLootHalf,
         kLootWhole,
-        kLootSlide };
+        kLootSlide,
+        kLootBar, // and the one after it: the scroll bars
+        kLootEven = 40,
+        kLootDeal,
+        kLootAct = 50 }; // and those after it: what can be done with a thing
 
     struct LootButton {
         int id;
         SDL_FRect r;
+        std::string words = "";
     };
 
     struct LootPicture {
@@ -27,8 +32,8 @@
         int w = 0, h = 0;
     };
 
-    const char* const kLootKinds[6] = { "ALL", "WEAPONS", "AMMO", "HEALING", "ARMOR", "OTHER" };
-    const char* const kLootSorts[3] = { "BEST VALUE", "LIGHTEST", "NAME" };
+    const char* const kLootKinds[6] = { "ALL", "WEAPONS", "ARMOR", "FOOD & HEALTH", "MISC", "JUNK" };
+    const char* const kLootSorts[4] = { "WORTH PER LB", "WORTH", "HEAVIEST", "NAME" };
 
     struct LootView {
         bool open = false;
@@ -58,6 +63,8 @@
         SDL_FRect slide = {};
     } lv;
 
+    const float kCloseY = 26, kCloseH = 428;
+
     bool lootOpen() { return lv.open; }
 
     std::vector<std::pair<int, LootPicture>> lootPictures;
@@ -70,12 +77,15 @@
             lv.order[side].clear();
             const std::vector<PadThing>& all = lv.loot.side[side];
             for (size_t i = 0; i < all.size(); i++) {
-                if (lv.filter == 0 || all[i].kind == lv.filter) lv.order[side].push_back(static_cast<int>(i));
+                if (lv.filter == 0 || all[i].kind == lv.filter || (lv.loot.mode == 1 && side == 0) || all[i].picked) lv.order[side].push_back(static_cast<int>(i));
             }
             std::stable_sort(lv.order[side].begin(), lv.order[side].end(), [&](int a, int b) {
                 const PadThing &p = all[a], &q = all[b];
-                if (lv.sort == 1) return p.weight != q.weight ? p.weight < q.weight : p.value > q.value;
-                if (lv.sort == 2) return p.name < q.name;
+                if (lv.loot.mode == 1 && side == 0) return false;
+                if (p.picked != q.picked) return p.picked;
+                if (lv.sort == 1) return p.value * p.count > q.value * q.count;
+                if (lv.sort == 2) return p.weight * p.count > q.weight * q.count;
+                if (lv.sort == 3) return p.name < q.name;
                 return lootScore(p) > lootScore(q);
             });
         }
@@ -124,10 +134,39 @@
         return &lv.loot.side[side][lv.order[side][card]];
     }
 
+    float lootBarSize(int side)
+    {
+        const SDL_FRect& p = lv.panel[side];
+        return std::max(46 * unit, p.h * std::min(1.0f, p.h / std::max(1.0f, lv.tall[side] + 12 * unit)));
+    }
+
     void lootSlide(float x)
     {
         float k = (x - lv.slide.x) / std::max(1.0f, lv.slide.w);
         lv.amount = std::min(std::max(static_cast<int>(1 + k * (lv.thing.count - 1) + 0.5f), 1), lv.thing.count);
+    }
+
+    // The finger on a scroll bar goes straight to that place.
+    void lootBar(int side, float y)
+    {
+        const SDL_FRect& p = lv.panel[side];
+        float most = std::max(0.0f, lv.tall[side] - (p.h - 12 * unit)), bar = lootBarSize(side);
+        lv.speed[side] = 0;
+        lv.scroll[side] = most * std::min(std::max((y - p.y - bar / 2) / std::max(1.0f, p.h - bar), 0.0f), 1.0f);
+    }
+
+    void lootRoll(float x, float y, float by)
+    {
+        int side = inside(lv.panel[0], x, y) && lv.loot.mode != 1 ? 0 : 1;
+        lv.speed[side] = 0;
+        lv.scroll[side] += by;
+    }
+
+    // One step back, for a controller or a keyboard.
+    void lootBack()
+    {
+        if (lv.close) lv.close = false;
+        else lootWish(lv.loot.inside ? PadLootWish::kBack : PadLootWish::kClose);
     }
 
     void lootDown(SDL_FingerID id, float x, float y)
@@ -147,6 +186,7 @@
         if (lv.button != 0) {
             padPhoneBump(0);
             if (lv.button == kLootSlide) lootSlide(x);
+            if (lv.button == kLootBar || lv.button == kLootBar + 1) lootBar(lv.button - kLootBar, y);
             return;
         }
         if (lv.close) return;
@@ -169,6 +209,10 @@
             lootSlide(x);
             return;
         }
+        if (lv.button == kLootBar || lv.button == kLootBar + 1) {
+            lootBar(lv.button - kLootBar, y);
+            return;
+        }
         if (lv.side < 0 || lv.close) return;
         if (!lv.dragging && fabsf(y - lv.y) > kSlop * unit) {
             lv.dragging = true;
@@ -189,7 +233,7 @@
         lv.close = true;
         lv.closeSide = side;
         lv.thing = thing;
-        lv.amount = thing.count;
+        lv.amount = lv.loot.mode == 0 || thing.picked ? thing.count : 1;
         lv.card = -1;
     }
 
@@ -204,7 +248,13 @@
             for (const LootButton& b : lv.buttons) {
                 if (b.id == button && inside(b.r, x, y, 12 * unit)) still = true;
             }
+            if (button == kLootBar || button == kLootBar + 1 || button == kLootSlide) return;
             if (!still) return;
+            if (button >= kLootAct && button - kLootAct < static_cast<int>(lv.thing.actions.size())) {
+                lootWish(static_cast<PadLootWish::What>(lv.thing.actions[button - kLootAct].first), lv.thing.id, lv.amount);
+                lv.close = false;
+                return;
+            }
             if (button >= kLootFilter && button < kLootFilter + 6) {
                 lv.filter = button - kLootFilter;
                 lv.scroll[0] = lv.scroll[1] = 0;
@@ -214,10 +264,12 @@
             PadLootWish wish;
             switch (button) {
             case kLootClose: lootWish(PadLootWish::kClose); break;
+            case kLootEven: lootWish(PadLootWish::kEven); break;
+            case kLootDeal: lootWish(PadLootWish::kDeal); break;
             case kLootNear: lootWish(PadLootWish::kNear); break;
             case kLootBack: lootWish(PadLootWish::kBack); break;
             case kLootSort:
-                lv.sort = (lv.sort + 1) % 3;
+                lv.sort = (lv.sort + 1) % 4;
                 lv.scroll[0] = lv.scroll[1] = 0;
                 lootArrange();
                 break;
@@ -247,7 +299,7 @@
         }
         if (lv.close) {
             // Beside the close-up: back to the bags.
-            SDL_FRect all = { picture.x + (picture.w - 440 * unit) / 2, picture.y + 60 * unit, 440 * unit, 360 * unit };
+            SDL_FRect all = { picture.x + (picture.w - 440 * unit) / 2, picture.y + kCloseY * unit, 440 * unit, kCloseH * unit };
             if (SDL_GetTicks() - lv.downAt < kHoldMs && !inside(all, x, y)) lv.close = false;
             return;
         }
@@ -257,7 +309,16 @@
         }
         if (const PadThing* thing = lootCard(lv.side, lv.card)) {
             padPhoneBump(0);
-            lootWish(lv.side == 0 ? PadLootWish::kTake : PadLootWish::kPut, thing->id, thing->count);
+            if (lv.loot.mode == 1 && thing->empty) {
+                // An empty slot shows what would fit there.
+                lv.filter = thing->kind;
+                lv.scroll[1] = 0;
+                lootArrange();
+            } else if (lv.loot.mode == 1 || (lv.loot.mode == 2 && !thing->picked && thing->count > 1)) {
+                lootLook(lv.side, *thing);
+            } else if (lv.loot.mode == 2) {
+                lootWish(thing->picked ? PadLootWish::kUnpick : PadLootWish::kPick, thing->id, thing->count);
+            } else lootWish(lv.side == 0 ? PadLootWish::kTake : PadLootWish::kPut, thing->id, thing->count);
         }
         lv.card = -1;
     }
@@ -275,12 +336,18 @@
             wide = b.w - 10 * unit;
         }
         text(r, words.c_str(), b.x + (b.w - wide) / 2, b.y + (b.h - size) / 2, size, ink);
-        lv.buttons.push_back({ id, b });
+        lv.buttons.push_back({ id, b, words });
     }
 
     void lootDrawCard(SDL_Renderer* r, const PadThing& t, const SDL_FRect& c, bool down)
     {
-        box(r, kIconDisc, c, 7 * unit, down ? SDL_Color { 120, 88, 36, 255 } : SDL_Color { 40, 37, 26, 255 });
+        box(r, kIconDisc, c, 7 * unit, down ? SDL_Color { 120, 88, 36, 255 } : t.picked ? SDL_Color { 84, 66, 26, 255 } : SDL_Color { 40, 37, 26, 255 });
+        if (t.picked || t.held) box(r, kIconRing, c, 7 * unit, { 236, 180, 80, 255 });
+        if (t.empty) {
+            if (!t.slot.empty()) text(r, t.slot.c_str(), c.x + 6 * unit, c.y + 4 * unit, 13 * unit, t.picked ? SDL_Color { 255, 214, 120, 255 } : SDL_Color { 176, 166, 138, 255 });
+            text(r, t.name.c_str(), c.x + (c.w - textWidth(t.name.c_str(), 15.5f * unit)) / 2, c.y + c.h / 2 - 8 * unit, 15.5f * unit, { 120, 113, 92, 255 });
+            return;
+        }
         lootDrawPicture(r, t.fid, { c.x + 6 * unit, c.y + 5 * unit, c.w - 12 * unit, 58 * unit });
         SDL_Color white = { 236, 230, 212, 255 }, dim = { 176, 166, 138, 255 };
         if (!t.amount.empty()) {
@@ -301,6 +368,14 @@
             if (w <= room) name += "...";
         }
         text(r, name.c_str(), c.x + (c.w - w) / 2, c.y + 65 * unit + (15.5f * unit - s) / 2, s, kInk);
+        if (!t.slot.empty()) text(r, t.slot.c_str(), c.x + 6 * unit, c.y + 4 * unit, 13 * unit, t.picked ? SDL_Color { 255, 214, 120, 255 } : SDL_Color { 176, 166, 138, 255 });
+        if (t.better != 0) {
+            // Better or worse than what is worn.
+            SDL_FRect b = { c.x + 4 * unit, c.y + (t.slot.empty() ? 4 : 20) * unit, 20 * unit, 20 * unit };
+            box(r, kIconDisc, b, 10 * unit, t.better > 0 ? SDL_Color { 60, 130, 56, 255 } : SDL_Color { 140, 50, 36, 255 });
+            const char* sign = t.better > 0 ? "+" : "-";
+            text(r, sign, b.x + (b.w - textWidth(sign, 20 * unit)) / 2, b.y - unit, 20 * unit, white);
+        }
         std::string info = t.heavy + "   $" + std::to_string(t.value * t.count);
         float i = 12.5f * unit;
         text(r, info.c_str(), c.x + (c.w - textWidth(info.c_str(), i)) / 2, c.y + 83 * unit, i, dim);
@@ -312,7 +387,7 @@
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(r, 0, 0, 0, 150);
         SDL_RenderFillRectF(r, &picture);
-        SDL_FRect b = { picture.x + (picture.w - 440 * unit) / 2, picture.y + 60 * unit, 440 * unit, 360 * unit };
+        SDL_FRect b = { picture.x + (picture.w - 440 * unit) / 2, picture.y + kCloseY * unit, 440 * unit, kCloseH * unit };
         box(r, kIconDisc, b, 12 * unit, { 24, 23, 16, 255 });
         box(r, kIconRing, b, 12 * unit, kEdge);
         SDL_FRect pic = { b.x + 12 * unit, b.y + 12 * unit, 150 * unit, 110 * unit };
@@ -323,15 +398,30 @@
         float s = std::min(24 * unit, 24 * unit * wide / std::max(1.0f, textWidth(t.name.c_str(), 24 * unit)));
         text(r, t.name.c_str(), left, y, s, kInk);
         y += 29 * unit;
-        float line = 17 * unit;
-        for (const auto& fact : t.facts) {
-            if (y > b.y + 178 * unit) break;
+        float line = 17 * unit, second = left + 90 * unit, third = second + (wide - 90 * unit) * 0.5f;
+        if (!t.versus.empty()) {
+            text(r, "THIS", second, y, 13 * unit, kInk);
+            std::string worn = "YOURS: " + t.versus;
+            while (worn.size() > 6 && textWidth(worn.c_str(), 13 * unit) > b.x + b.w - third - 6 * unit) worn.pop_back();
+            text(r, worn.c_str(), third, y, 13 * unit, dim);
+            y += 15 * unit;
+        }
+        for (const PadFact& fact : t.facts) {
+            if (y > b.y + 196 * unit) break;
+            SDL_Color ink = fact.better > 0 ? SDL_Color { 130, 220, 110, 255 } : fact.better < 0 ? SDL_Color { 255, 128, 100, 255 } : white;
             text(r, fact.first.c_str(), left, y, 15.5f * unit, dim);
-            text(r, fact.second.c_str(), left + 96 * unit, y, 15.5f * unit, white);
+            float size = 15.5f * unit, room = (fact.other.empty() ? b.x + b.w - 8 * unit : third - 4 * unit) - second, w = textWidth(fact.second.c_str(), size);
+            text(r, fact.second.c_str(), second, y, w > room ? size * room / w : size, ink);
+            if (!fact.other.empty()) {
+                room = b.x + b.w - 8 * unit - third;
+                w = textWidth(fact.other.c_str(), size);
+                text(r, fact.other.c_str(), third, y, w > room ? size * room / w : size, dim);
+            }
             y += line;
         }
         y = std::max(y, pic.y + pic.h) + 8 * unit;
-        float bottom = b.y + b.h - (t.count > 1 ? 112 : 58) * unit, h = 15 * unit;
+        const int acts = static_cast<int>(t.actions.size()), rows = lv.loot.mode == 0 ? 1 : (acts + 1 + 2) / 3;
+        float low = b.y + b.h - (54 + (rows - 1) * 48) * unit, bottom = low - (t.count > 1 ? 58 : 4) * unit, h = 15 * unit;
         std::vector<std::string> lines = wrap(plain(t.words), b.w - 28 * unit, h);
         for (const std::string& l : lines) {
             if (y + h > bottom) break;
@@ -340,7 +430,7 @@
         }
         lv.slide = { 0, 0, 0, 0 };
         if (t.count > 1) {
-            float row = b.y + b.h - 104 * unit;
+            float row = low - 50 * unit;
             lootButton(r, kLootLess, { b.x + 12 * unit, row, 40 * unit, 38 * unit }, "-", 26 * unit, false);
             lootButton(r, kLootMore, { b.x + b.w - 166 * unit, row, 40 * unit, 38 * unit }, "+", 24 * unit, false);
             lootButton(r, kLootHalf, { b.x + b.w - 120 * unit, row, 50 * unit, 38 * unit }, "HALF", 16 * unit, false);
@@ -352,6 +442,22 @@
             box(r, kIconDisc, { bar.x, bar.y, at - bar.x, bar.h }, 3 * unit, { 214, 150, 48, 255 });
             box(r, kIconDisc, { at - 13 * unit, row + 6 * unit, 26 * unit, 26 * unit }, 13 * unit, { 236, 190, 90, 255 });
             lv.buttons.push_back({ kLootSlide, { lv.slide.x - 10 * unit, row, lv.slide.w + 20 * unit, 38 * unit } });
+        }
+        if (lv.loot.mode != 0) {
+            float w = (b.w - 24 * unit - 2 * 8 * unit) / 3;
+            for (int i = 0; i <= acts; i++) {
+                SDL_FRect at = { b.x + 12 * unit + (i % 3) * (w + 8 * unit), low + (i / 3) * 48 * unit, w, 42 * unit };
+                if (i == acts) {
+                    at.x = b.x + b.w - 12 * unit - w;
+                    lootButton(r, kLootAway, at, "BACK", 19 * unit, false);
+                    break;
+                }
+                std::string words = t.actions[i].second;
+                int what = t.actions[i].first & 255;
+                if (t.count > 1 && (what == PadLootWish::kDrop || what == PadLootWish::kPick || what == PadLootWish::kUnpick || what == PadLootWish::kPutIn || what == PadLootWish::kTakeOut)) words += lv.amount == t.count ? " ALL " + std::to_string(t.count) : " " + std::to_string(lv.amount);
+                lootButton(r, kLootAct + i, at, words, 19 * unit, i == 0);
+            }
+            return;
         }
         std::string act = lv.closeSide == 0 ? "TAKE" : "PUT IN";
         if (t.count > 1) act += lv.amount == t.count ? " ALL " + std::to_string(t.count) : " " + std::to_string(lv.amount);
@@ -389,6 +495,7 @@
         if (lv.loot.inside) top(kLootBack, 96, "< BACK", false);
         float s = 25 * unit, w = textWidth(lv.loot.title.c_str(), s);
         if (w > right - x0) s *= (right - x0) / w;
+        const int mode = lv.loot.mode;
         text(r, lv.loot.title.c_str(), x0 + 2 * unit, y0 + 8 * unit + (25 * unit - s) / 2, s, kInk);
 
         // What is shown, and in which order.
@@ -397,16 +504,18 @@
         lootButton(r, kLootSort, { x1 - sortW, y0 + 46 * unit, sortW, 28 * unit }, std::string("SORT: ") + kLootSorts[lv.sort], 15 * unit, false, true);
 
         const float gap = 6 * unit, pt = y0 + 98 * unit, pb = y0 + (viewH - 52) * unit;
-        const float card = (wide - 14 * unit - 5 * gap) / 5;
-        lv.panel[0] = { x0, pt, card * 3 + gap * 4, pb - pt };
-        lv.panel[1] = { x1 - (card * 2 + gap * 3), pt, card * 2 + gap * 3, pb - pt };
-        text(r, lv.loot.side[0].empty() ? "" : "TAP TO TAKE, HOLD FOR MORE", lv.panel[0].x + 2 * unit, pt - 20 * unit, 15 * unit, dim);
+        const float left = mode == 1 ? 138 * unit : (wide - 10 * unit) * 0.59f;
+        lv.panel[0] = { x0, pt, left, pb - pt };
+        lv.panel[1] = { x0 + left + 10 * unit, pt, wide - left - 10 * unit, pb - pt };
+        const char* hint = mode == 1 ? "EQUIPPED" : lv.loot.side[0].empty() ? "" : mode == 2 ? "THEIR GOODS, TAP TO BUY" : "TAP TO TAKE, HOLD FOR MORE";
+        text(r, hint, lv.panel[0].x + 2 * unit, pt - 20 * unit, 15 * unit, dim);
         text(r, lv.loot.mine.c_str(), lv.panel[1].x + 2 * unit, pt - 20 * unit, 15 * unit, dim);
         for (int side = 0; side < 2; side++) {
             const SDL_FRect& p = lv.panel[side];
             box(r, kIconDisc, p, 8 * unit, { 28, 26, 19, 255 });
-            int columns = side == 0 ? 3 : 2, n = static_cast<int>(lv.order[side].size());
-            float h = 101 * unit, room = p.h - 2 * gap;
+            int columns = mode == 1 ? (side == 0 ? 1 : 4) : side == 0 ? 3 : 2, n = static_cast<int>(lv.order[side].size());
+            const bool barred = !(mode == 1 && side == 0);
+            float h = 101 * unit, room = p.h - 2 * gap, card = (p.w - (barred ? 20 * unit : 0) - (columns + 1) * gap) / columns;
             lv.tall[side] = ((n + columns - 1) / columns) * (h + gap) - gap;
             float most = std::max(0.0f, lv.tall[side] - room);
             if (!(lv.down && lv.dragging && lv.side == side)) {
@@ -434,32 +543,56 @@
             }
             SDL_RenderSetClipRect(r, nullptr);
             if (n == 0) {
-                const char* words = lv.loot.side[side].empty() ? (side == 0 ? "Nothing left here" : "Your bag is empty") : "None of this kind";
+                const char* words = lv.loot.side[side].empty() ? (side == 0 ? (mode == 2 ? "Nothing for sale" : "Nothing left here") : lv.loot.inside ? "Nothing in there" : "Your bag is empty") : "None of this kind";
                 text(r, words, p.x + (p.w - textWidth(words, 18 * unit)) / 2, p.y + p.h / 2 - 12 * unit, 18 * unit, dim);
             }
-            if (most > 0) {
-                float bar = p.h * p.h / (p.h + most);
-                SDL_FRect b = { p.x + p.w - 4 * unit, p.y + (p.h - bar) * std::min(std::max(lv.scroll[side] / most, 0.0f), 1.0f), 3 * unit, bar };
-                box(r, kIconDisc, b, 1.5f * unit, { 176, 132, 58, 170 });
+            if (most > 0 && barred) {
+                // Wide enough for a thumb.
+                float bar = lootBarSize(side);
+                SDL_FRect track = { p.x + p.w - 20 * unit, p.y + 4 * unit, 16 * unit, p.h - 8 * unit };
+                box(r, kIconDisc, track, 8 * unit, { 44, 41, 29, 255 });
+                SDL_FRect b = { track.x, p.y + 4 * unit + (track.h - bar) * std::min(std::max(lv.scroll[side] / most, 0.0f), 1.0f), track.w, bar };
+                box(r, kIconDisc, b, 8 * unit, lv.down && lv.button == kLootBar + side ? SDL_Color { 236, 180, 80, 255 } : SDL_Color { 176, 132, 58, 255 });
+                lv.buttons.push_back({ kLootBar + side, { track.x - 2 * unit, p.y, track.w + 6 * unit, p.h } });
             }
         }
 
         const float by = y0 + (viewH - 45) * unit;
         float noteX = x0;
-        if (!lv.loot.steal && !lv.order[0].empty()) {
+        float noteRoom = lv.panel[1].x - 8 * unit;
+        if (mode == 2) {
+            int lack = lv.loot.ask - lv.loot.offer;
+            bool any = lv.loot.ask != 0 || lv.loot.offer != 0, fair = lv.loot.gift || (any && lack <= 0 && lv.loot.offer > 0);
+            lootButton(r, kLootDeal, { x0, by, 96 * unit, 38 * unit }, lv.loot.gift ? "HAND OVER" : "TRADE", 21 * unit, fair);
+            noteX += 104 * unit;
+            if (!lv.loot.gift) {
+                lootButton(r, kLootEven, { noteX, by, 92 * unit, 38 * unit }, "EVEN OUT", 18 * unit, any && lack != 0);
+                noteX += 100 * unit;
+                if (lv.wordsUntil <= now) {
+                    std::string sums = "You pay $" + std::to_string(lv.loot.ask) + ", you offer $" + std::to_string(lv.loot.offer);
+                    std::string rest = !any ? "Tap things on both sides" : lack > 0 ? "They want $" + std::to_string(lack) + " more" : lack < 0 ? "You give $" + std::to_string(-lack) + " too much" : "An even deal";
+                    text(r, sums.c_str(), noteX, by + 2 * unit, 15 * unit, white);
+                    text(r, rest.c_str(), noteX, by + 20 * unit, 15 * unit, lack > 0 ? SDL_Color { 255, 128, 100, 255 } : SDL_Color { 150, 230, 140, 255 });
+                }
+            }
+        } else if (mode == 1) {
+            noteRoom = x0 + wide * 0.56f;
+            if (lv.wordsUntil <= now) text(r, lv.loot.stats.c_str(), x0 + 2 * unit, by + 10 * unit, 17 * unit, white);
+        } else if (!lv.loot.steal && !lv.order[0].empty()) {
             std::string words = lv.filter == 0 ? "TAKE ALL" : std::string("TAKE ALL ") + kLootKinds[lv.filter];
             lootButton(r, kLootAll, { x0, by, 190 * unit, 38 * unit }, words, 22 * unit, true);
             noteX += 200 * unit;
         }
         if (lv.wordsUntil > now) {
-            float size = 15 * unit, room = lv.panel[0].x + lv.panel[0].w - noteX;
+            float size = 15 * unit, room = noteRoom - noteX;
             std::vector<std::string> lines = wrap(lv.words, room, size);
-            for (size_t i = 0; i < lines.size() && i < 2; i++) text(r, lines[i].c_str(), noteX, by + (lines.size() > 1 ? 2 : 11) * unit + i * 17 * unit, size, { 255, 160, 110, 255 });
+            for (size_t i = 0; i < lines.size() && i < 2; i++) text(r, lines[i].c_str(), noteX, by + (lines.size() > 1 ? 2 : 11) * unit + i * 17 * unit, size, { 255, 214, 120, 255 });
         } else if (lv.loot.steal) {
             text(r, "Every try can be noticed", x0, by + 10 * unit, 16 * unit, { 255, 160, 110, 255 });
         }
         // What is carried, always in view.
-        const SDL_FRect& p = lv.panel[1];
+        SDL_FRect p = lv.panel[1];
+        if (mode == 1) p = { x0 + wide * 0.58f, p.y, wide * 0.42f, p.h };
         float full = std::min(1.0f, static_cast<float>(lv.loot.carried) / std::max(1, lv.loot.limit));
         std::string words = "CARRYING " + std::to_string(lv.loot.carried) + " OF " + std::to_string(lv.loot.limit) + " LBS";
         text(r, words.c_str(), p.x + 2 * unit, by + 2 * unit, 17 * unit, white);

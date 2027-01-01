@@ -906,7 +906,7 @@ index 9a726db..1387781 100644
              intfaceHidden = false;
          }
 diff --git a/src/game/inventry.cc b/src/game/inventry.cc
-index b3c6be7..5148006 100644
+index b3c6be7..298dbcf 100644
 --- a/src/game/inventry.cc
 +++ b/src/game/inventry.cc
 @@ -1,5 +1,8 @@
@@ -918,7 +918,126 @@ index b3c6be7..5148006 100644
  #include <assert.h>
  #include <limits.h>
  #include <stdio.h>
-@@ -470,7 +473,7 @@ void handle_inventory()
+@@ -426,7 +429,117 @@ void handle_inventory()
+     display_inventory(stack_offset[curr_stack], -1, INVENTORY_WINDOW_TYPE_NORMAL);
+     inven_set_mouse(INVENTORY_WINDOW_CURSOR_HAND);
+ 
+-    for (;;) {
++    if (padActive()) {
++        PadBagOps ops;
++        Object** place[3] = { &i_lhand, &i_rhand, &i_worn };
++        ops.worn = [&](int slot) { return *place[slot]; };
++        ops.hand = [] { return intface_is_item_right_hand() ? 1 : 0; };
++        ops.equip = [&](Object* item, int slot) {
++            Object* old = *place[slot];
++            if (item_remove_mult(inven_dude, item, 1) != 0) return false;
++            *place[slot] = NULL;
++            if (old != NULL) item_add_force(inven_dude, old, 1);
++            if (slot == 2) adjust_ac(stack[0], old, item);
++            *place[slot] = item;
++            adjust_fid();
++            return true;
++        };
++        ops.unequip = [&](int slot) {
++            Object* item = *place[slot];
++            if (item == NULL) return false;
++            if (slot == 2) adjust_ac(stack[0], item, NULL);
++            *place[slot] = NULL;
++            item_add_force(inven_dude, item, 1);
++            adjust_fid();
++            return true;
++        };
++        ops.use = [&](Object* item, int slot) {
++            if (item_get_type(item) == ITEM_TYPE_DRUG) {
++                if (item_d_take_drug(stack[0], item)) {
++                    if (slot >= 0) {
++                        *place[slot] = NULL;
++                    } else {
++                        item_remove_mult(inven_dude, item, 1);
++                    }
++                    obj_connect(item, obj_dude->tile, obj_dude->elevation, NULL);
++                    obj_destroy(item);
++                }
++                intface_update_hit_points(true);
++            } else {
++                if (slot < 0) item_remove_mult(inven_dude, item, 1);
++                int rc = proto_action_can_use(item->pid) ? protinst_use_item(stack[0], item) : protinst_use_item_on(stack[0], stack[0], item);
++                if (rc == 1) {
++                    if (slot >= 0) *place[slot] = NULL;
++                    obj_connect(item, obj_dude->tile, obj_dude->elevation, NULL);
++                    obj_destroy(item);
++                } else if (slot < 0) {
++                    item_add_force(inven_dude, item, 1);
++                }
++            }
++            adjust_fid();
++        };
++        ops.drop = [&](Object* item, int slot, int count) {
++            if (slot >= 0) {
++                if (slot == 2) adjust_ac(stack[0], item, NULL);
++                *place[slot] = NULL;
++                item_add_force(inven_dude, item, 1);
++                count = 1;
++            }
++            Inventory* bag = &(inven_dude->data.inventory);
++            int at = 0;
++            while (at < bag->length && bag->items[at].item != item) at++;
++            if (at >= bag->length) return false;
++            if (item->pid == PROTO_ID_MONEY) {
++                if (count > 1) {
++                    if (item_remove_mult(inven_dude, item, count - 1) != 0) return false;
++                    if (at >= bag->length || bag->items[at].item->pid != PROTO_ID_MONEY) {
++                        item_add_force(inven_dude, item, count - 1);
++                        return false;
++                    }
++                    item = bag->items[at].item;
++                }
++                item_caps_set_amount(item, count);
++                obj_drop(inven_dude, item);
++            } else {
++                if (item->pid == PROTO_ID_DYNAMITE_II || item->pid == PROTO_ID_PLASTIC_EXPLOSIVES_II) {
++                    dropped_explosive = 1;
++                    count = 1;
++                }
++                for (int index = 0; index < count && at < bag->length; index++) {
++                    obj_drop(inven_dude, bag->items[at].item);
++                }
++            }
++            adjust_fid();
++            return true;
++        };
++        ops.unload = [&](Object* item, int slot) {
++            if (slot < 0) item_remove_mult(inven_dude, item, 1);
++            Object* ammo;
++            while ((ammo = item_w_unload(item)) != NULL) {
++                Rect rect;
++                obj_disconnect(ammo, &rect);
++                item_add_force(inven_dude, ammo, 1);
++            }
++            if (slot < 0) item_add_force(inven_dude, item, 1);
++        };
++        ops.reload = [&](Object* item, int slot, Object* ammo) {
++            if (slot < 0) item_remove_mult(inven_dude, item, 1);
++            int rc = item_w_reload(item, ammo);
++            if (rc == 0) obj_destroy(ammo);
++            if (slot < 0) item_add_force(inven_dude, item, 1);
++            if (rc == -1) return false;
++            gsound_play_sfx_file(gsnd_build_weapon_sfx_name(WEAPON_SOUND_EFFECT_READY, item, HIT_MODE_RIGHT_WEAPON_PRIMARY, NULL));
++            return true;
++        };
++        ops.move = [](Object* from, Object* to, Object* item, int count) { return item_move(from, to, item, count) == 0; };
++        ops.stats = [] {
++            return "HP " + std::to_string(stat_level(stack[0], STAT_CURRENT_HIT_POINTS)) + " / " + std::to_string(stat_level(stack[0], STAT_MAXIMUM_HIT_POINTS)) + "    ARMOR CLASS " + std::to_string(stat_level(stack[0], STAT_ARMOR_CLASS)) + "    CAPS " + std::to_string(item_caps_total(stack[0]));
++        };
++        ops.stop = [] { return game_user_wants_to_quit != 0 || game_state() == GAME_STATE_5; };
++        padHostBag(ops);
++    }
++
++    while (!padActive()) {
+         sharedFpsLimiter.mark();
+ 
+         int keyCode = get_input();
+@@ -470,7 +583,7 @@ void handle_inventory()
                  }
              } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
                  if (keyCode >= 1000 && keyCode <= 1008) {
@@ -927,7 +1046,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_NORMAL);
                      } else {
                          inven_pickup(keyCode, stack_offset[curr_stack]);
-@@ -2351,7 +2354,7 @@ void use_inventory_on(Object* a1)
+@@ -2351,7 +2464,7 @@ void use_inventory_on(Object* a1)
                  }
              } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
                  if (keyCode >= 1000 && keyCode < 1000 + inven_cur_disp) {
@@ -936,7 +1055,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_USE_ITEM_ON);
                      } else {
                          int inventoryItemIndex = stack_offset[curr_stack] + keyCode - 1000;
-@@ -3276,7 +3279,7 @@ void inven_action_cursor(int keyCode, int inventoryWindowType)
+@@ -3276,7 +3389,7 @@ void inven_action_cursor(int keyCode, int inventoryWindowType)
      int itemType = item_get_type(item);
  
      int mouseState;
@@ -945,7 +1064,7 @@ index b3c6be7..5148006 100644
          sharedFpsLimiter.mark();
  
          get_input();
-@@ -3394,11 +3397,16 @@ void inven_action_cursor(int keyCode, int inventoryWindowType)
+@@ -3394,11 +3507,16 @@ void inven_action_cursor(int keyCode, int inventoryWindowType)
          cursorData->frmData,
          0,
          BUTTON_FLAG_TRANSPARENT);
@@ -964,7 +1083,7 @@ index b3c6be7..5148006 100644
          sharedFpsLimiter.mark();
  
          get_input();
-@@ -3793,7 +3801,25 @@ int loot_container(Object* a1, Object* a2)
+@@ -3793,7 +3911,25 @@ int loot_container(Object* a1, Object* a2)
      bool isCaughtStealing = false;
      int stealingXp = 0;
      int stealingXpBonus = 10;
@@ -991,7 +1110,7 @@ index b3c6be7..5148006 100644
          sharedFpsLimiter.mark();
  
          if (game_user_wants_to_quit != 0) {
-@@ -3898,7 +3924,7 @@ int loot_container(Object* a1, Object* a2)
+@@ -3898,7 +4034,7 @@ int loot_container(Object* a1, Object* a2)
                  }
              } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
                  if (keyCode >= 1000 && keyCode <= 1000 + inven_cur_disp) {
@@ -1000,7 +1119,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          int index = keyCode - 1000;
-@@ -3922,7 +3948,7 @@ int loot_container(Object* a1, Object* a2)
+@@ -3922,7 +4058,7 @@ int loot_container(Object* a1, Object* a2)
                          keyCode = -1;
                      }
                  } else if (keyCode >= 2000 && keyCode <= 2000 + inven_cur_disp) {
@@ -1009,7 +1128,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_LOOT);
                      } else {
                          int index = keyCode - 2000;
-@@ -4084,6 +4110,8 @@ int inven_steal_container(Object* a1, Object* a2)
+@@ -4084,6 +4220,8 @@ int inven_steal_container(Object* a1, Object* a2)
  // 0x4676C0
  int move_inventory(Object* a1, int a2, Object* a3, bool a4)
  {
@@ -1018,7 +1137,7 @@ index b3c6be7..5148006 100644
      bool v38 = true;
  
      Rect rect;
-@@ -4162,7 +4190,7 @@ int move_inventory(Object* a1, int a2, Object* a3, bool a4)
+@@ -4162,7 +4300,7 @@ int move_inventory(Object* a1, int a2, Object* a3, bool a4)
      MessageListItem messageListItem;
  
      if (a4) {
@@ -1027,7 +1146,7 @@ index b3c6be7..5148006 100644
              int quantityToMove;
              if (quantity > 1) {
                  quantityToMove = do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity);
-@@ -4191,7 +4219,7 @@ int move_inventory(Object* a1, int a2, Object* a3, bool a4)
+@@ -4191,7 +4329,7 @@ int move_inventory(Object* a1, int a2, Object* a3, bool a4)
              }
          }
      } else {
@@ -1036,7 +1155,7 @@ index b3c6be7..5148006 100644
              int quantityToMove;
              if (quantity > 1) {
                  quantityToMove = do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity);
-@@ -4279,6 +4307,8 @@ static int barter_attempt_transaction(Object* a1, Object* a2, Object* a3, Object
+@@ -4279,6 +4417,8 @@ static int barter_attempt_transaction(Object* a1, Object* a2, Object* a3, Object
  // 0x467BD4
  static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Object* a5, Object* a6, bool a7)
  {
@@ -1045,7 +1164,7 @@ index b3c6be7..5148006 100644
      Rect rect;
      if (a7) {
          rect.ulx = 23;
-@@ -4334,7 +4364,7 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
+@@ -4334,7 +4474,7 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
      MessageListItem messageListItem;
  
      if (a7) {
@@ -1054,7 +1173,7 @@ index b3c6be7..5148006 100644
              int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
              if (quantityToMove != -1) {
                  if (item_move_force(inven_dude, a6, a1, quantityToMove) == -1) {
-@@ -4347,7 +4377,7 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
+@@ -4347,7 +4487,7 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
              }
          }
      } else {
@@ -1063,7 +1182,7 @@ index b3c6be7..5148006 100644
              int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
              if (quantityToMove != -1) {
                  if (item_move_force(a5, a6, a1, quantityToMove) == -1) {
-@@ -4367,6 +4397,8 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
+@@ -4367,6 +4507,8 @@ static void barter_move_inventory(Object* a1, int quantity, int a3, int a4, Obje
  // 0x467E84
  static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, Object* a4, Object* a5, bool a6)
  {
@@ -1072,7 +1191,7 @@ index b3c6be7..5148006 100644
      Rect rect;
      if (a6) {
          rect.ulx = INVENTORY_TRADE_INNER_LEFT_SCROLLER_X_PAD;
-@@ -4427,7 +4459,7 @@ static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, O
+@@ -4427,7 +4569,7 @@ static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, O
      MessageListItem messageListItem;
  
      if (a6) {
@@ -1081,7 +1200,7 @@ index b3c6be7..5148006 100644
              int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
              if (quantityToMove != -1) {
                  if (item_move_force(a5, inven_dude, a1, quantityToMove) == -1) {
-@@ -4440,7 +4472,7 @@ static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, O
+@@ -4440,7 +4582,7 @@ static void barter_move_from_table_inventory(Object* a1, int quantity, int a3, O
              }
          }
      } else {
@@ -1090,7 +1209,41 @@ index b3c6be7..5148006 100644
              int quantityToMove = quantity > 1 ? do_move_timer(INVENTORY_WINDOW_TYPE_MOVE_ITEMS, a1, quantity) : 1;
              if (quantityToMove != -1) {
                  if (item_move_force(a5, a4, a1, quantityToMove) == -1) {
-@@ -4728,7 +4760,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+@@ -4633,7 +4775,32 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+     }
+ 
+     int keyCode = -1;
+-    for (;;) {
++    if (padActive()) {
++        PadTradeOps ops;
++        ops.npc = a2;
++        ops.mine = a3;
++        ops.theirs = a4;
++        ops.move = [](Object* from, Object* to, Object* item, int count) { return item_move_force(from, to, item, count) == 0; };
++        ops.price = [&] {
++            barter_mod = a5 + modifier;
++            return std::pair<int, int>(barter_compute_value(inven_dude, a2), item_total_cost(a3));
++        };
++        ops.markup = [&] {
++            // As in barter_compute_value.
++            barter_mod = a5 + modifier;
++            int mod = 100 + (perk_level(PERK_MASTER_TRADER) ? 25 : 0) + skill_level(inven_dude, SKILL_BARTER) - skill_level(a2, SKILL_BARTER) + barter_mod;
++            return 100.0 / std::clamp(mod, 10, 300);
++        };
++        ops.weigh = [](Object* table) { return item_total_weight(table); };
++        ops.deal = [&] { return barter_attempt_transaction(inven_dude, a3, a2, a4) == 0; };
++        if (modifier > -30) padHostTrade(ops);
++        if (game_user_wants_to_quit == 0) {
++            item_move_all(a4, a2);
++            item_move_all(a3, obj_dude);
++            barter_end_to_talk_to();
++        }
++    }
++    while (!padActive()) {
+         sharedFpsLimiter.mark();
+ 
+         if (keyCode == KEY_ESCAPE || game_user_wants_to_quit != 0) {
+@@ -4728,7 +4895,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
                  }
              } else if ((mouse_get_buttons() & MOUSE_EVENT_LEFT_BUTTON_DOWN) != 0) {
                  if (keyCode >= 1000 && keyCode <= 1000 + inven_cur_disp) {
@@ -1099,7 +1252,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          display_table_inventories(win, a3, NULL, -1);
                      } else {
-@@ -4744,7 +4776,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+@@ -4744,7 +4911,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
  
                      keyCode = -1;
                  } else if (keyCode >= 2000 && keyCode <= 2000 + inven_cur_disp) {
@@ -1108,7 +1261,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          display_table_inventories(win, NULL, a4, -1);
                      } else {
-@@ -4760,7 +4792,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+@@ -4760,7 +4927,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
  
                      keyCode = -1;
                  } else if (keyCode >= 2300 && keyCode <= 2300 + inven_cur_disp) {
@@ -1117,7 +1270,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          display_table_inventories(win, a3, NULL, -1);
                      } else {
-@@ -4776,7 +4808,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
+@@ -4776,7 +4943,7 @@ void barter_inventory(int win, Object* a2, Object* a3, Object* a4, int a5)
  
                      keyCode = -1;
                  } else if (keyCode >= 2400 && keyCode <= 2400 + inven_cur_disp) {
@@ -1126,7 +1279,7 @@ index b3c6be7..5148006 100644
                          inven_action_cursor(keyCode, INVENTORY_WINDOW_TYPE_TRADE);
                          display_table_inventories(win, NULL, a4, -1);
                      } else {
-@@ -5398,4 +5430,9 @@ int inven_set_timer(Object* a1)
+@@ -5398,4 +5565,9 @@ int inven_set_timer(Object* a1)
      return seconds;
  }
  
@@ -1574,7 +1727,7 @@ index 74760fe..aaf5f8a 100644
                  } else {
                      if (index == 0 && scriptListExtent->length == 1) {
 diff --git a/src/game/tile.cc b/src/game/tile.cc
-index 97968b2..512bda8 100644
+index 97968b2..e126b92 100644
 --- a/src/game/tile.cc
 +++ b/src/game/tile.cc
 @@ -1,5 +1,9 @@
@@ -1643,7 +1796,7 @@ index 97968b2..512bda8 100644
  
      if (tile_x & 1) {
          tile_x -= 1;
-@@ -569,6 +583,232 @@ int tile_set_center(int tile, int flags)
+@@ -569,6 +583,249 @@ int tile_set_center(int tile, int flags)
      return 0;
  }
  
@@ -1668,7 +1821,7 @@ index 97968b2..512bda8 100644
 +    static int loads = -1, level = -1;
 +    static std::vector<unsigned char> in;
 +    int hero = obj_dude != nullptr ? obj_dude->tile : -1;
-+    if (loads == padMapLoads && level == map_elevation && (hero < 0 || hero >= static_cast<int>(in.size()) || in[hero] != 0)) return box;
++    if (loads == padMapLoads && level == map_elevation && (hero < 0 || hero >= static_cast<int>(in.size()) || in[hero] == 1)) return box;
 +    loads = padMapLoads;
 +    level = map_elevation;
 +    in.assign(40000, 0);
@@ -1681,23 +1834,40 @@ index 97968b2..512bda8 100644
 +    int x, y;
 +    tile_coord(0, &x, &y, map_elevation);
 +    int zeroX = x, zeroY = y;
-+    for (size_t i = 0; i < open.size(); i++) {
-+        tile_coord(open[i], &x, &y, map_elevation);
-+        box.ulx = std::min(box.ulx, x - zeroX);
-+        box.lrx = std::max(box.lrx, x - zeroX);
-+        box.uly = std::min(box.uly, y - zeroY);
-+        box.lry = std::max(box.lry, y - zeroY);
++    // A hero put right between the markers, as some maps do at their start,
++    // would see next to nothing: then the whole grid counts.
++    bool fenced = true;
++    for (size_t i = 0; i < open.size() || (fenced && open.size() < 1000); i++) {
++        if (i == open.size()) {
++            if (open.empty()) break;
++            fenced = false;
++            open.resize(1);
++            in.assign(40000, 0);
++            in[open[0]] = 1;
++            i = 0;
++        }
++        // Only where there is ground: nobody gets lost in the dark around it.
++        int ground = squares[map_elevation]->field_0[open[i] / 400 * 100 + open[i] % 200 / 2] & 0xFFF;
++        if (i == 0 || ground > 1) {
++            tile_coord(open[i], &x, &y, map_elevation);
++            box.ulx = std::min(box.ulx, x - zeroX);
++            box.lrx = std::max(box.lrx, x - zeroX);
++            box.uly = std::min(box.uly, y - zeroY);
++            box.lry = std::max(box.lry, y - zeroY);
++        }
 +        for (int k = 0; k < 6; k++) {
 +            int tile = tile_num_in_direction(open[i], k, 1);
 +            if (tile < 0 || tile >= 40000 || in[tile] != 0) continue;
 +            x = grid_width - 1 - tile % grid_width;
 +            y = tile / grid_width;
 +            if (borderInitialized && (x <= tile_border.ulx || x >= tile_border.lrx || y <= tile_border.uly || y >= tile_border.lry)) continue;
++            in[tile] = 2;
++            if (fenced && obj_scroll_blocking_at(tile, map_elevation) == 0) continue;
 +            in[tile] = 1;
-+            if (obj_scroll_blocking_at(tile, map_elevation) == 0) continue;
 +            open.push_back(tile);
 +        }
 +    }
++    if (!fenced) loads = -1; // looked at again as soon as the hero stands elsewhere
 +    if (getenv("PAD_LOG") != nullptr) printf("pad: level %zu tiles, %d x %d\n", open.size(), box.lrx - box.ulx, box.lry - box.uly);
 +    return box;
 +}

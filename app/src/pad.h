@@ -67,21 +67,40 @@ struct PadRow {
 };
 int padMenu(const std::vector<PadRow>& rows); // big list, returns the choice, -1 for none
 // The loot window. The host shows two lists and is told what the player wants.
+struct PadFact {
+    std::string first, second;
+    double score = 0; // for comparing with what is worn; 0 doesn't compare
+    bool less = false; // less is better
+    std::string other = ""; // the same of what is worn
+    int better = 0;
+};
 struct PadThing {
     int id = 0, fid = 0, count = 1, weight = 0, value = 0; // weight and value of one
-    int kind = 5; // 1 weapon, 2 ammo, 3 healing, 4 armor, 5 the rest
+    int kind = 4; // the tab: 1 weapons and ammo, 2 armor, 3 food and health, 4 misc, 5 junk
     std::string name, amount, heavy, words;
     bool container = false;
-    std::vector<std::pair<std::string, std::string>> facts;
+    std::vector<PadFact> facts;
+    std::string versus; // the worn thing it is compared with
+    int better = 0; // 1 better than it, -1 worse
+    double power = 0; // how good a weapon or armor is for this hero
+    bool held = false; // the hand in use
+    std::string slot; // "HAND 1", for the equipped things
+    bool empty = false, picked = false; // nothing in that slot; on the table of a trade
+    std::vector<std::pair<int, std::string>> actions; // wishes, for the bag and the shop
 };
 struct PadLoot {
+    int mode = 0; // 0 loot, 1 the own bag, 2 a trade
+    std::string stats; // a line at the bottom of the bag
+    int ask = 0, offer = 0; // the two sides of a trade
+    bool gift = false; // a companion: nothing has to be paid
     std::string title, mine;
     std::vector<PadThing> side[2]; // there, and the player's own
     int carried = 0, limit = 0, bodies = 0;
     bool steal = false, near = false, inside = false;
 };
 struct PadLootWish {
-    enum What { kTake, kPut, kTakeAll, kClose, kNear, kBack, kOpenThere, kOpenMine } what = kClose;
+    enum What : int { kTake, kPut, kTakeAll, kClose, kNear, kBack, kOpenThere, kOpenMine,
+        kEquip, kEquipOther, kUnequip, kUse, kDrop, kUnload, kReload, kPutIn, kTakeOut, kPick, kUnpick, kEven, kDeal } what = kClose;
     int thing = -1, count = 0; // an id
     std::vector<int> things;
 };
@@ -89,6 +108,8 @@ void padLootShow(const PadLoot& loot);
 bool padLootWish(PadLootWish* wish);
 void padLootSay(const std::string& words);
 void padLootHide();
+void padLootAway(bool away); // steps aside for a window of the game
+std::string padHeard(); // what the game wrote since the last call
 void padShowNames(); // every name on the map, for some seconds
 void padWalkTo(int x, int y);
 bool padHidesCursor();

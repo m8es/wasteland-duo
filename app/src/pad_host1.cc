@@ -473,6 +473,25 @@ namespace {
         return scr_ptr(sid, &script) == -1 || !script->scriptOverrides;
     }
 
+    bool isWeapon(Object* o) { return item_get_type(o) == ITEM_TYPE_WEAPON; }
+    bool isArmor(Object* o) { return item_get_type(o) == ITEM_TYPE_ARMOR; }
+    bool isBox(Object* o) { return item_get_type(o) == ITEM_TYPE_CONTAINER; }
+    bool isMoney(Object* o) { return o->pid == PROTO_ID_MONEY; }
+    bool isGun(Object* o) { return isWeapon(o) && item_w_max_ammo(o) > 0; }
+    bool isGunFull(Object* o) { return item_w_curr_ammo(o) >= item_w_max_ammo(o); }
+    bool fitsGun(Object* gun, Object* o) { return item_get_type(o) == ITEM_TYPE_AMMO && item_w_can_reload(gun, o); }
+    bool sameAmmo(Object* gun, Object* o) { return item_w_ammo_pid(gun) == o->pid; }
+    bool canUnload(Object* o) { return item_w_can_unload(o); }
+    bool canUse(Object* o) { return item_get_type(o) == ITEM_TYPE_DRUG || proto_action_can_use(o->pid) || proto_action_can_use_on(o->pid); }
+    Object* wornOf(int kind)
+    {
+        if (kind == 2) return inven_worn(obj_dude);
+        Object *right = inven_right_hand(obj_dude), *left = inven_left_hand(obj_dude);
+        if (!intface_is_item_right_hand()) std::swap(right, left);
+        if (right != nullptr && isWeapon(right)) return right;
+        return left != nullptr && isWeapon(left) ? left : nullptr;
+    }
+
     PadThing thingOf(Object* o, int count)
     {
         PadThing t;
@@ -487,26 +506,43 @@ namespace {
         if (words != nullptr) t.words = words;
         Proto* proto;
         if (proto_ptr(o->pid, &proto) == -1) return t;
-        auto add = [&](const char* what, const std::string& value) { t.facts.push_back({ what, value }); };
+        auto add = [&](const char* what, const std::string& value, double score = 0, bool less = false) { t.facts.push_back({ what, value, score, less }); };
         switch (item_get_type(o)) {
         case ITEM_TYPE_WEAPON: {
             t.kind = 1;
             int least = 0, most = 0;
             item_w_damage_min_max(o, &least, &most);
-            add("Damage", std::to_string(least) + " to " + std::to_string(most));
-            add("Range", std::to_string(proto->item.data.weapon.maxRange1) + (proto->item.data.weapon.maxRange1 == 1 ? " step" : " steps"));
-            add("One attack", std::to_string(item_w_primary_mp_cost(o)) + " AP");
+            add("Damage", std::to_string(least) + " to " + std::to_string(most), (least + most) / 2.0);
+            add("Range", std::to_string(proto->item.data.weapon.maxRange1) + (proto->item.data.weapon.maxRange1 == 1 ? " step" : " steps"), proto->item.data.weapon.maxRange1);
+            add("One attack", std::to_string(item_w_primary_mp_cost(o)) + " AP", item_w_primary_mp_cost(o), true);
             int need = item_w_min_st(o);
-            if (need > 1) add("Strength", std::to_string(need) + " needed, you have " + std::to_string(stat_level(obj_dude, STAT_STRENGTH)));
+            if (need > stat_level(obj_dude, STAT_STRENGTH)) add("Strength", std::to_string(need) + " needed, you have " + std::to_string(stat_level(obj_dude, STAT_STRENGTH)));
             if (item_w_max_ammo(o) > 0) {
-                add("Loaded", std::to_string(item_w_curr_ammo(o)) + " of " + std::to_string(item_w_max_ammo(o)));
                 char* ammo = item_w_ammo_pid(o) != -1 ? proto_name(item_w_ammo_pid(o)) : nullptr;
-                if (ammo != nullptr) add("Ammo", ammo);
+                add("Loaded", std::to_string(item_w_curr_ammo(o)) + " of " + std::to_string(item_w_max_ammo(o)) + (ammo != nullptr ? std::string(", ") + ammo : std::string()));
+            }
+            {
+                // For this hero: damage for each action point, times the chance
+                // their skill gives. A burst lands about half.
+                auto skill = item_w_skill(o, HIT_MODE_RIGHT_WEAPON_PRIMARY);
+                int level = skill_level(obj_dude, skill), one = item_w_primary_mp_cost(o), two = item_w_secondary_mp_cost(o);
+                add("Your skill", std::string(skill_name(skill)) + " " + std::to_string(level) + "%", std::max(1, level));
+                double mean = (least + most) / 2.0;
+                t.power = mean / std::max(1, one);
+                int kinds[2] = { static_cast<int>(proto->item.extendedFlags) & 0xF, (static_cast<int>(proto->item.extendedFlags) >> 4) & 0xF };
+                for (int i = 0; i < 2; i++) {
+                    if (kinds[i] != 7 && kinds[i] != 8) continue;
+                    int shots = std::max(1, item_w_rounds(o)), cost = i == 0 ? one : two;
+                    t.power = std::max(t.power, mean * std::max(1.0, shots * 0.5) / std::max(1, cost));
+                    if (shots > 1) add("Burst", std::to_string(shots) + " shots, " + std::to_string(cost) + " AP", shots);
+                    break;
+                }
+                t.power *= std::min(95, std::max(10, level)) / 100.0;
             }
             break;
         }
         case ITEM_TYPE_AMMO:
-            t.kind = 2;
+            t.kind = 1;
             t.amount = std::to_string((count - 1) * item_w_max_ammo(o) + item_w_curr_ammo(o)) + " shots";
             if (t.amount == "1 shots") t.amount = "1 shot";
             add("Boxes", std::to_string(count));
@@ -516,12 +552,21 @@ namespace {
             t.kind = 3;
             break;
         case ITEM_TYPE_ARMOR:
-            t.kind = 4;
-            add("Armor class", std::to_string(item_ar_ac(o)));
-            add("Normal", std::to_string(item_ar_dt(o, DAMAGE_TYPE_NORMAL)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_NORMAL)) + "% less");
-            add("Laser", std::to_string(item_ar_dt(o, DAMAGE_TYPE_LASER)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_LASER)) + "% less");
-            add("Fire", std::to_string(item_ar_dt(o, DAMAGE_TYPE_FIRE)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_FIRE)) + "% less");
-            add("Plasma", std::to_string(item_ar_dt(o, DAMAGE_TYPE_PLASMA)) + " less, then " + std::to_string(item_ar_dr(o, DAMAGE_TYPE_PLASMA)) + "% less");
+            t.kind = 2;
+            add("Armor class", std::to_string(item_ar_ac(o)), item_ar_ac(o) + 1);
+            {
+                auto against = [&](const char* what, auto type) {
+                    int off = item_ar_dt(o, type), share = item_ar_dr(o, type);
+                    t.power += (off * 2 + share) * (type == DAMAGE_TYPE_NORMAL ? 3 : 1);
+                    add(what, std::to_string(off) + " / " + std::to_string(share) + "%", 1 + off + (25 - std::min(off, 25)) * share / 100.0);
+                };
+                against("Normal", DAMAGE_TYPE_NORMAL);
+                against("Laser", DAMAGE_TYPE_LASER);
+                against("Fire", DAMAGE_TYPE_FIRE);
+                against("Plasma", DAMAGE_TYPE_PLASMA);
+                against("Explosion", DAMAGE_TYPE_EXPLOSION);
+                t.words += (t.words.empty() ? "" : " ") + std::string("(4 / 30% means: every hit loses 4, then 30% of the rest.)");
+            }
             break;
         case ITEM_TYPE_CONTAINER:
             t.container = true;
@@ -529,6 +574,7 @@ namespace {
             break;
         case ITEM_TYPE_MISC:
             if (o->pid == PROTO_ID_FIRST_AID_KIT || o->pid == PROTO_ID_DOCTORS_BAG) t.kind = 3;
+            if (t.kind == 4 && o->pid != 41 && t.value != 0 && o->sid == -1 && !item_m_uses_charges(o) && !(proto_action_can_use(o->pid) || proto_action_can_use_on(o->pid))) t.kind = 5;
             if (item_m_uses_charges(o)) add("Charges", std::to_string(item_m_curr_charges(o)) + " of " + std::to_string(item_m_max_charges(o)));
             break;
         }
@@ -578,6 +624,20 @@ void padHostTest(const char* what, int a, int b)
     for (Object* o = obj_find_first_at(map_elevation); o != nullptr; o = obj_find_next_at()) {
         if (alive(o) && o != obj_dude) list.push_back(o);
     }
+    if (what[0] == 's') {
+        // shop: the nearest person comes over, with goods.
+        Object* shop = nullptr;
+        for (Object* o : list) {
+            printf("pad: person %d %s\n", o->pid & 0xFFFFFF, thingName(o).c_str());
+            if (o->sid != -1 && (a <= 0 || (o->pid & 0xFFFFFF) == a) && (shop == nullptr || obj_dist(obj_dude, o) < obj_dist(obj_dude, shop))) shop = o;
+        }
+        if (shop == nullptr) return;
+        obj_move_to_tile(shop, tile_num_in_direction(obj_dude->tile, 2, 2), map_elevation, nullptr);
+        for (int pid : { 8, 9, 2, 40, 47, 41, 30, 79, 53 }) give(shop, pid, pid == 41 ? 500 : pid == 40 ? 6 : 1);
+        printf("pad: shop %s\n", thingName(shop).c_str());
+        action_talk_to(obj_dude, shop);
+        return;
+    }
     static const int things[][4] = { { 8, 30, 40, 41 }, { 7, 29, 47, 53 }, { 4, 1, 49, 100 }, { 9, 31, 2, 40 } };
     for (int i = 0; i < a && i < static_cast<int>(list.size()); i++) {
         obj_move_to_tile(list[i], tile_num_in_direction(obj_dude->tile, i % 6, 2 + i / 6), map_elevation, nullptr);
@@ -606,4 +666,5 @@ bool padHostPicture(int fid, int* width, int* height, std::vector<unsigned int>*
 } // namespace fallout
 
 #include "pad_loot.h"
+#include "pad_bag.h"
 #include "pad_hold.h"

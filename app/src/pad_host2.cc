@@ -468,6 +468,25 @@ namespace {
         return scriptGetScript(sid, &script) == -1 || !script->scriptOverrides;
     }
 
+    bool isWeapon(Object* o) { return itemGetType(o) == ITEM_TYPE_WEAPON; }
+    bool isArmor(Object* o) { return itemGetType(o) == ITEM_TYPE_ARMOR; }
+    bool isBox(Object* o) { return itemGetType(o) == ITEM_TYPE_CONTAINER; }
+    bool isMoney(Object* o) { return ProtoId(o) == ItemProtoTypeId::Money; }
+    bool isGun(Object* o) { return isWeapon(o) && ammoGetCapacity(o) > 0 && ProtoId(o) != ItemProtoTypeId::SolarScorcher; }
+    bool isGunFull(Object* o) { return ammoGetQuantity(o) >= ammoGetCapacity(o); }
+    bool fitsGun(Object* gun, Object* o) { return itemGetType(o) == ITEM_TYPE_AMMO && weaponCanBeReloadedWith(gun, o); }
+    bool sameAmmo(Object* gun, Object* o) { return weaponGetAmmoTypeProtoId(gun) == ProtoId(o); }
+    bool canUnload(Object* o) { return weaponCanBeUnloaded(o); }
+    bool canUse(Object* o) { return itemGetType(o) == ITEM_TYPE_DRUG || _obj_action_can_use(o) || _proto_action_can_use_on(ProtoId(o)); }
+    Object* wornOf(int kind)
+    {
+        if (kind == 2) return critterGetArmor(gDude);
+        Object *right = critterGetItem2(gDude), *left = critterGetItem1(gDude);
+        if (interfaceGetCurrentHand() != HAND_RIGHT) std::swap(right, left);
+        if (right != nullptr && isWeapon(right)) return right;
+        return left != nullptr && isWeapon(left) ? left : nullptr;
+    }
+
     PadThing thingOf(Object* o, int count)
     {
         PadThing t;
@@ -482,26 +501,43 @@ namespace {
         if (words != nullptr) t.words = words;
         Proto* proto;
         if (protoGetProto(ProtoId(o), &proto) == -1) return t;
-        auto add = [&](const char* what, const std::string& value) { t.facts.push_back({ what, value }); };
+        auto add = [&](const char* what, const std::string& value, double score = 0, bool less = false) { t.facts.push_back({ what, value, score, less }); };
         switch (itemGetType(o)) {
         case ITEM_TYPE_WEAPON: {
             t.kind = 1;
             int least = 0, most = 0;
             weaponGetDamageMinMax(o, &least, &most);
-            add("Damage", std::to_string(least) + " to " + std::to_string(most));
-            add("Range", std::to_string(proto->item.data.weapon.maxRange1) + (proto->item.data.weapon.maxRange1 == 1 ? " step" : " steps"));
-            add("One attack", std::to_string(weaponGetPrimaryActionPointCost(o)) + " AP");
+            add("Damage", std::to_string(least) + " to " + std::to_string(most), (least + most) / 2.0);
+            add("Range", std::to_string(proto->item.data.weapon.maxRange1) + (proto->item.data.weapon.maxRange1 == 1 ? " step" : " steps"), proto->item.data.weapon.maxRange1);
+            add("One attack", std::to_string(weaponGetPrimaryActionPointCost(o)) + " AP", weaponGetPrimaryActionPointCost(o), true);
             int need = weaponGetMinStrengthRequired(o);
-            if (need > 1) add("Strength", std::to_string(need) + " needed, you have " + std::to_string(critterGetStat(gDude, STAT_STRENGTH)));
+            if (need > critterGetStat(gDude, STAT_STRENGTH)) add("Strength", std::to_string(need) + " needed, you have " + std::to_string(critterGetStat(gDude, STAT_STRENGTH)));
             if (ammoGetCapacity(o) > 0) {
-                add("Loaded", std::to_string(ammoGetQuantity(o)) + " of " + std::to_string(ammoGetCapacity(o)));
                 char* ammo = static_cast<bool>(ammoGetCapacity(o)) && protoGetName(weaponGetAmmoTypeProtoId(o)) != nullptr ? protoGetName(weaponGetAmmoTypeProtoId(o)) : nullptr;
-                if (ammo != nullptr) add("Ammo", ammo);
+                add("Loaded", std::to_string(ammoGetQuantity(o)) + " of " + std::to_string(ammoGetCapacity(o)) + (ammo != nullptr ? std::string(", ") + ammo : std::string()));
+            }
+            {
+                // For this hero: damage for each action point, times the chance
+                // their skill gives. A burst lands about half.
+                auto skill = weaponGetSkillForHitMode(o, HIT_MODE_RIGHT_WEAPON_PRIMARY);
+                int level = skillGetValue(gDude, skill), one = weaponGetPrimaryActionPointCost(o), two = weaponGetSecondaryActionPointCost(o);
+                add("Your skill", std::string(skillGetName(skill)) + " " + std::to_string(level) + "%", std::max(1, level));
+                double mean = (least + most) / 2.0;
+                t.power = mean / std::max(1, one);
+                int kinds[2] = { static_cast<int>(proto->item.extendedFlags) & 0xF, (static_cast<int>(proto->item.extendedFlags) >> 4) & 0xF };
+                for (int i = 0; i < 2; i++) {
+                    if (kinds[i] != 7 && kinds[i] != 8) continue;
+                    int shots = std::max(1, weaponGetBurstRounds(o)), cost = i == 0 ? one : two;
+                    t.power = std::max(t.power, mean * std::max(1.0, shots * 0.5) / std::max(1, cost));
+                    if (shots > 1) add("Burst", std::to_string(shots) + " shots, " + std::to_string(cost) + " AP", shots);
+                    break;
+                }
+                t.power *= std::min(95, std::max(10, level)) / 100.0;
             }
             break;
         }
         case ITEM_TYPE_AMMO:
-            t.kind = 2;
+            t.kind = 1;
             t.amount = std::to_string((count - 1) * ammoGetCapacity(o) + ammoGetQuantity(o)) + " shots";
             if (t.amount == "1 shots") t.amount = "1 shot";
             add("Boxes", std::to_string(count));
@@ -511,12 +547,21 @@ namespace {
             t.kind = 3;
             break;
         case ITEM_TYPE_ARMOR:
-            t.kind = 4;
-            add("Armor class", std::to_string(armorGetArmorClass(o)));
-            add("Normal", std::to_string(armorGetDamageThreshold(o, DAMAGE_TYPE_NORMAL)) + " less, then " + std::to_string(armorGetDamageResistance(o, DAMAGE_TYPE_NORMAL)) + "% less");
-            add("Laser", std::to_string(armorGetDamageThreshold(o, DAMAGE_TYPE_LASER)) + " less, then " + std::to_string(armorGetDamageResistance(o, DAMAGE_TYPE_LASER)) + "% less");
-            add("Fire", std::to_string(armorGetDamageThreshold(o, DAMAGE_TYPE_FIRE)) + " less, then " + std::to_string(armorGetDamageResistance(o, DAMAGE_TYPE_FIRE)) + "% less");
-            add("Plasma", std::to_string(armorGetDamageThreshold(o, DAMAGE_TYPE_PLASMA)) + " less, then " + std::to_string(armorGetDamageResistance(o, DAMAGE_TYPE_PLASMA)) + "% less");
+            t.kind = 2;
+            add("Armor class", std::to_string(armorGetArmorClass(o)), armorGetArmorClass(o) + 1);
+            {
+                auto against = [&](const char* what, auto type) {
+                    int off = armorGetDamageThreshold(o, type), share = armorGetDamageResistance(o, type);
+                    t.power += (off * 2 + share) * (type == DAMAGE_TYPE_NORMAL ? 3 : 1);
+                    add(what, std::to_string(off) + " / " + std::to_string(share) + "%", 1 + off + (25 - std::min(off, 25)) * share / 100.0);
+                };
+                against("Normal", DAMAGE_TYPE_NORMAL);
+                against("Laser", DAMAGE_TYPE_LASER);
+                against("Fire", DAMAGE_TYPE_FIRE);
+                against("Plasma", DAMAGE_TYPE_PLASMA);
+                against("Explosion", DAMAGE_TYPE_EXPLOSION);
+                t.words += (t.words.empty() ? "" : " ") + std::string("(4 / 30% means: every hit loses 4, then 30% of the rest.)");
+            }
             break;
         case ITEM_TYPE_CONTAINER:
             t.container = true;
@@ -524,6 +569,7 @@ namespace {
             break;
         case ITEM_TYPE_MISC:
             if (itemIsHealing(ProtoId(o)) || o->pid == 47 || o->pid == 91) t.kind = 3;
+            if (t.kind == 4 && o->pid != 41 && t.value != 0 && o->sid == -1 && !miscItemUsesCharges(o) && !(_obj_action_can_use(o) || _proto_action_can_use_on(ProtoId(o)))) t.kind = 5;
             if (miscItemUsesCharges(o)) add("Charges", std::to_string(miscItemGetCharges(o)) + " of " + std::to_string(miscItemGetMaxCharges(o)));
             break;
         default:
@@ -575,6 +621,20 @@ void padHostTest(const char* what, int a, int b)
     for (Object* o = objectFindFirstAtElevation(gElevation); o != nullptr; o = objectFindNextAtElevation()) {
         if (alive(o) && o != gDude) list.push_back(o);
     }
+    if (what[0] == 's') {
+        // shop: the nearest person comes over, with goods.
+        Object* shop = nullptr;
+        for (Object* o : list) {
+            printf("pad: person %d %s\n", o->pid & 0xFFFFFF, thingName(o).c_str());
+            if (o->sid != -1 && (a <= 0 || (o->pid & 0xFFFFFF) == a) && (shop == nullptr || objectGetDistanceBetween(gDude, o) < objectGetDistanceBetween(gDude, shop))) shop = o;
+        }
+        if (shop == nullptr) return;
+        objectSetLocation(shop, tileGetTileInDirection(gDude->tile, static_cast<Rotation>(2), 2), gElevation, nullptr);
+        for (int pid : { 8, 9, 2, 40, 47, 41, 30, 79, 53 }) give(shop, pid, pid == 41 ? 500 : pid == 40 ? 6 : 1);
+        printf("pad: shop %s\n", thingName(shop).c_str());
+        actionTalk(gDude, shop);
+        return;
+    }
     static const int things[][4] = { { 8, 30, 40, 41 }, { 7, 29, 47, 53 }, { 4, 1, 49, 100 }, { 9, 31, 2, 40 } };
     for (int i = 0; i < a && i < static_cast<int>(list.size()); i++) {
         objectSetLocation(list[i], tileGetTileInDirection(gDude->tile, static_cast<Rotation>(i % 6), 2 + i / 6), gElevation, nullptr);
@@ -603,4 +663,5 @@ bool padHostPicture(int fid, int* width, int* height, std::vector<unsigned int>*
 } // namespace fallout
 
 #include "pad_loot.h"
+#include "pad_bag.h"
 #include "pad_hold.h"

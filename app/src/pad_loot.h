@@ -17,6 +17,38 @@ namespace {
         return list;
     }
 
+    // Sets a weapon or armor beside what the hero has on.
+    void compareWithWorn(PadThing& t, Object* self)
+    {
+        if (!isWeapon(self) && t.kind != 2) return;
+        Object* worn = wornOf(t.kind);
+        if (worn == nullptr) {
+            if (t.kind == 2) t.better = 1;
+            return;
+        }
+        if (worn == self) return;
+        PadThing other = thingOf(worn, 1);
+        t.versus = other.name;
+        for (PadFact& fact : t.facts) {
+            for (const PadFact& theirs : other.facts) {
+                if (theirs.first != fact.first || fact.score == 0 || theirs.score == 0) continue;
+                fact.other = theirs.second;
+                double by = fact.less ? theirs.score - fact.score : fact.score - theirs.score;
+                fact.better = by > 0.01 ? 1 : by < -0.01 ? -1 : 0;
+            }
+        }
+        // A spear and a gun can't be told apart by numbers.
+        auto reach = [](const PadThing& p) {
+            for (const PadFact& fact : p.facts) {
+                if (fact.first == "Range") return fact.score;
+            }
+            return 0.0;
+        };
+        if (t.kind == 1 && (reach(t) <= 3) != (reach(other) <= 3)) return;
+        if (t.power > other.power * 1.03) t.better = 1;
+        else if (t.power < other.power * 0.97) t.better = -1;
+    }
+
 } // namespace
 
 bool padHostLoot(Object* target, bool steal, const std::function<int(Object* from, Object* to, Object* item, int count, bool planting)>& move)
@@ -76,6 +108,7 @@ bool padHostLoot(Object* target, bool steal, const std::function<int(Object* fro
                         InventoryItem* entry = &(bag->items[i]);
                         if (isSecret(entry->item)) continue;
                         PadThing thing = thingOf(entry->item, entry->quantity);
+                        if (side == 0) compareWithWorn(thing, entry->item);
                         thing.id = static_cast<int>(known[side].size());
                         known[side].push_back({ entry->item, owner });
                         loot.side[side].push_back(thing);
