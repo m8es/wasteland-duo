@@ -606,7 +606,7 @@ index 7cdab3c..126bbca 100644
      for (int index = 0; index < count; index++) {
          gPerkDialogOptionList[index].value = perks[index];
 diff --git a/src/combat.cc b/src/combat.cc
-index 105ada4..03f1eb7 100644
+index 105ada4..cdb2e9a 100644
 --- a/src/combat.cc
 +++ b/src/combat.cc
 @@ -1,10 +1,13 @@
@@ -623,7 +623,15 @@ index 105ada4..03f1eb7 100644
  
  #include "actions.h"
  #include "animation.h"
-@@ -3282,6 +3285,7 @@ static int _combat_input()
+@@ -31,6 +34,7 @@
+ #include "memory.h"
+ #include "message.h"
+ #include "object.h"
++#include "palette.h"
+ #include "party_member.h"
+ #include "perk.h"
+ #include "pipboy.h"
+@@ -3282,6 +3286,7 @@ static int _combat_input()
          }
  
          int keyCode = inputGetInput();
@@ -631,7 +639,19 @@ index 105ada4..03f1eb7 100644
  
          // SFALL: CombatLoopHook.
          sfall_gl_scr_process_main();
-@@ -3600,6 +3604,9 @@ void _combat(CombatStartData* csd)
+@@ -3352,6 +3357,11 @@ static int _combat_turn(Object* obj, bool reloadedDuringCombat)
+ {
+     _combat_turn_obj = obj;
+ 
++    // A fight that starts in the dark (see paletteEndBlack).
++    if (paletteIsBlack()) {
++        paletteFadeTo(_cmap);
++    }
++
+     attackInit(&_main_ctd, obj, nullptr, HIT_MODE_PUNCH, HIT_LOCATION_TORSO);
+ 
+     if ((obj->data.critter.combat.results & (DAM_KNOCKED_OUT | DAM_DEAD | DAM_LOSE_TURN)) != 0) {
+@@ -3600,6 +3610,9 @@ void _combat(CombatStartData* csd)
          || (csd->defender == nullptr || csd->defender->elevation == gElevation)) {
          bool wasInCombat = isInCombat();
  
@@ -641,7 +661,7 @@ index 105ada4..03f1eb7 100644
          _combat_begin(nullptr);
  
          int curIndex;
-@@ -4583,6 +4590,19 @@ int _determine_to_hit_from_tile(Object* attacker, int tile, Object* defender, Hi
+@@ -4583,6 +4596,19 @@ int _determine_to_hit_from_tile(Object* attacker, int tile, Object* defender, Hi
  
  // determine_to_hit
  // 0x4243A8
@@ -661,7 +681,7 @@ index 105ada4..03f1eb7 100644
  static int attackDetermineToHit(Object* attacker, int tile, Object* defender, HitLocation hitLocation, HitMode hitMode, bool useDistance)
  {
      Object* weapon = critterGetWeaponForHitMode(attacker, hitMode);
-@@ -4760,9 +4780,18 @@ static int attackDetermineToHit(Object* attacker, int tile, Object* defender, Hi
+@@ -4760,9 +4786,18 @@ static int attackDetermineToHit(Object* attacker, int tile, Object* defender, Hi
          }
      }
  
@@ -682,7 +702,7 @@ index 105ada4..03f1eb7 100644
      }
  
      if (toHit < -100) {
-@@ -5115,6 +5144,7 @@ static void _damage_object(Object* target, int damage, bool animated, int hitUni
+@@ -5115,6 +5150,7 @@ static void _damage_object(Object* target, int damage, bool animated, int hitUni
          return;
      }
  
@@ -690,7 +710,7 @@ index 105ada4..03f1eb7 100644
      critterAdjustHitPoints(target, -damage);
  
      if (target == gDude) {
-@@ -6097,6 +6127,17 @@ bool _combat_to_hit(Object* target, int* accuracy, MeleeApproach* approach)
+@@ -6097,6 +6133,17 @@ bool _combat_to_hit(Object* target, int* accuracy, MeleeApproach* approach)
  }
  
  // 0x4267CC
@@ -708,7 +728,7 @@ index 105ada4..03f1eb7 100644
  void _combat_attack_this(Object* target, bool allowMeleeApproach)
  {
      if (target == nullptr || (gCombatState & COMBAT_STATE_PLAYER_TURN) == 0) {
-@@ -6132,12 +6173,20 @@ void _combat_attack_this(Object* target, bool allowMeleeApproach)
+@@ -6132,12 +6179,20 @@ void _combat_attack_this(Object* target, bool allowMeleeApproach)
          return;
      }
      case COMBAT_BAD_SHOT_OUT_OF_RANGE:
@@ -1553,7 +1573,7 @@ index 802d0d0..5e36a3c 100644
      if (isInCombat()) {
          scriptsRequestCombat(nullptr);
 diff --git a/src/main.cc b/src/main.cc
-index 1a82f92..e0ca94d 100644
+index 1a82f92..4a29731 100644
 --- a/src/main.cc
 +++ b/src/main.cc
 @@ -46,6 +46,9 @@
@@ -1614,6 +1634,14 @@ index 1a82f92..e0ca94d 100644
  
          // SFALL: MainLoopHook.
          sfall_gl_scr_process_main();
+@@ -431,6 +445,7 @@ static void mainLoop()
+         scriptsHandleRequests();
+ 
+         mapHandleTransition();
++        paletteEndBlack(2000);
+ 
+         if (_main_game_paused != 0) {
+             _main_game_paused = 0;
 diff --git a/src/mainmenu.cc b/src/mainmenu.cc
 index 650e65e..7facf04 100644
 --- a/src/mainmenu.cc
@@ -1645,7 +1673,7 @@ index 650e65e..7facf04 100644
 +
  } // namespace fallout
 diff --git a/src/map.cc b/src/map.cc
-index 0ecdcac..31c081c 100644
+index 0ecdcac..48b9971 100644
 --- a/src/map.cc
 +++ b/src/map.cc
 @@ -1,6 +1,8 @@
@@ -1674,7 +1702,7 @@ index 0ecdcac..31c081c 100644
              fileClose(stream);
          }
  
-@@ -863,6 +868,10 @@ int mapLoadByName(char* fileName)
+@@ -863,9 +868,16 @@ int mapLoadByName(char* fileName)
  
      mapLoadTimerFinish(fileName, rc);
  
@@ -1685,7 +1713,34 @@ index 0ecdcac..31c081c 100644
      return rc;
  }
  
-@@ -1608,6 +1617,10 @@ int _map_save_in_game(bool isLeavingMap)
++// The map mapLoadById is loading.
++static Map mapRequested = MAP_INVALID;
++
+ static void mapLoadTimerStart()
+ {
+     if (mapLoadTimerDepth == 0) {
+@@ -903,7 +915,9 @@ int mapLoadById(Map map)
+ 
+     _wmMapIdx = map;
+ 
++    mapRequested = map;
+     int rc = mapLoadByName(name);
++    mapRequested = MAP_INVALID;
+ 
+     wmMapMusicStart();
+ 
+@@ -1047,6 +1061,10 @@ static int mapLoad(File* stream)
+     objectSetLocation(gDude, gEnteringTile, gElevation, nullptr);
+     objectSetRotation(gDude, gEnteringRotation, nullptr);
+     gMapHeader.index = wmMapMatchNameToIdx(gMapHeader.name);
++    if (!mapIsValid(gMapHeader.index) && mapIsValid(mapRequested)) {
++        // The file still carries an older name: it is the map that was asked for.
++        gMapHeader.index = mapRequested;
++    }
+ 
+     if ((gMapHeader.flags & MAP_HEADER_SAVED) == MAP_HEADER_NONE) {
+         char path[COMPAT_MAX_PATH];
+@@ -1608,6 +1626,10 @@ int _map_save_in_game(bool isLeavingMap)
          restoreSneakOnMapEnter = dudeHasState(DUDE_STATE_SNEAKING);
          exitScriptsRunning = false;
          _queue_leaving_map();
@@ -1696,7 +1751,7 @@ index 0ecdcac..31c081c 100644
      }
  
      _partyMemberSaveProtos();
-@@ -1653,6 +1666,7 @@ int _map_save_in_game(bool isLeavingMap)
+@@ -1653,6 +1675,7 @@ int _map_save_in_game(bool isLeavingMap)
  
      if (isLeavingMap) {
          gMapHeader.name[0] = '\0';
@@ -1704,7 +1759,7 @@ index 0ecdcac..31c081c 100644
          _obj_remove_all();
          critterClearStatOverrides();
          _proto_remove_all();
-@@ -1973,4 +1987,27 @@ static int mapHeaderRead(MapHeader* ptr, File* stream)
+@@ -1973,4 +1996,27 @@ static int mapHeaderRead(MapHeader* ptr, File* stream)
      return 0;
  }
  
@@ -1894,7 +1949,7 @@ index 91e8262..9e5d8d9 100644
  
          int oldFont;
 diff --git a/src/object.cc b/src/object.cc
-index 94f1453..9236bdc 100644
+index 94f1453..c13e1f5 100644
 --- a/src/object.cc
 +++ b/src/object.cc
 @@ -37,6 +37,8 @@
@@ -1906,25 +1961,55 @@ index 94f1453..9236bdc 100644
  static int objectLoadAllInternal(File* stream);
  static void _object_fix_weapon_ammo(Object* obj);
  static int objectWrite(Object* obj, File* stream);
-@@ -593,6 +595,17 @@ static int objectLoadAllInternal(File* stream)
+@@ -446,13 +448,24 @@ void objectsExit()
+     }
+ }
+ 
++// A map of Yesterday was saved when some plain scenery still counted as stairs:
++// its two empty numbers stand after it. No object starts with them. (Looking
++// ahead and going back would unpack the whole map again each time.)
++static bool objectAfterScenery = false;
++
+ // 0x488AF4 obj_read_obj
+ int objectRead(Object* obj, File* stream)
+ {
+     int field_74;
++    bool afterScenery = objectAfterScenery;
++    objectAfterScenery = false;
+ 
+     if (fileReadInt32(stream, &(obj->id)) == -1) return -1;
+     if (fileReadInt32(stream, &(obj->tile)) == -1) return -1;
++    if (afterScenery && obj->id == -1 && obj->tile == -1) {
++        if (fileReadInt32(stream, &(obj->id)) == -1) return -1;
++        if (fileReadInt32(stream, &(obj->tile)) == -1) return -1;
++    }
+     if (fileReadInt32(stream, &(obj->x)) == -1) return -1;
+     if (fileReadInt32(stream, &(obj->y)) == -1) return -1;
+     if (fileReadInt32(stream, &(obj->sx)) == -1) return -1;
+@@ -564,6 +577,13 @@ static int objectLoadAllInternal(File* stream)
+             return -1;
+         }
+ 
++        if (objectAfterScenery && objectCountAtElevation == -1) {
++            if (fileReadInt32(stream, &objectCountAtElevation) == -1 || fileReadInt32(stream, &objectCountAtElevation) == -1) {
++                return -1;
++            }
++        }
++        objectAfterScenery = false;
++
+         if (objectCountAtElevation < 0 || objectCountAtElevation > objectCount - gObjectFidsLength) {
+             debugPrint("\nError loading objects: invalid elevation object count %d.\n", objectCountAtElevation);
+             return -1;
+@@ -593,6 +613,8 @@ static int objectLoadAllInternal(File* stream)
                  return -1;
              }
  
-+            // A map of Yesterday was saved when some plain scenery still counted
-+            // as stairs: its two empty numbers stand there. No object starts
-+            // with them.
-+            if (ProtoId(objectListNode->obj).objectType() == OBJ_TYPE_SCENERY) {
-+                long next = fileTell(stream);
-+                int extra[2];
-+                if (fileReadInt32(stream, &extra[0]) == -1 || fileReadInt32(stream, &extra[1]) == -1 || extra[0] != -1 || extra[1] != -1) {
-+                    fileSeek(stream, next, SEEK_SET);
-+                }
-+            }
++            objectAfterScenery = ProtoId(objectListNode->obj).objectType() == OBJ_TYPE_SCENERY;
 +
              objectListNode->obj->outline = OUTLINE_TYPE_NONE;
              gObjectFids[gObjectFidsLength++] = objectListNode->obj->fid;
  
-@@ -4814,6 +4827,19 @@ static int _obj_adjust_light(Object* obj, int a2, Rect* rect)
+@@ -4814,6 +4836,19 @@ static int _obj_adjust_light(Object* obj, int a2, Rect* rect)
  // 0x48EABC obj_render_outline
  static void objectDrawOutline(Object* object, Rect* rect)
  {
@@ -1944,7 +2029,7 @@ index 94f1453..9236bdc 100644
      CacheEntry* cacheEntry;
      Art* art = artLock(FrmId(object), &cacheEntry);
      if (art == nullptr) {
-@@ -5080,6 +5106,19 @@ static void objectDrawOutline(Object* object, Rect* rect)
+@@ -5080,6 +5115,19 @@ static void objectDrawOutline(Object* object, Rect* rect)
  // 0x48F1B0 obj_render_object
  static void _obj_render_object(Object* object, Rect* rect, int light)
  {
@@ -1965,31 +2050,68 @@ index 94f1453..9236bdc 100644
      ObjectType type = frmId.objectType();
      if (artIsObjectTypeHidden(type)) {
 diff --git a/src/palette.cc b/src/palette.cc
-index 5d5e178..e1b8bbd 100644
+index 5d5e178..4e16254 100644
 --- a/src/palette.cc
 +++ b/src/palette.cc
-@@ -65,6 +65,12 @@ void paletteFadeTo(unsigned char* palette)
+@@ -4,7 +4,9 @@
+ 
+ #include "color.h"
+ #include "cycle.h"
++#include "game.h"
+ #include "game_sound.h"
++#include "input.h"
+ #include "settings.h"
+ 
+ namespace fallout {
+@@ -65,6 +67,38 @@ void paletteFadeTo(unsigned char* palette)
      }
  }
  
 +// Whether a script or a film has faded everything out and not yet back in.
 +bool paletteIsBlack()
 +{
-+    return memcmp(gPalette, gPaletteBlack, sizeof(gPalette)) == 0;
++    // The colors from 229 on keep moving (fire, slime, monitors), black or not.
++    return memcmp(gPalette, gPaletteBlack, 229 * 3) == 0;
++}
++
++// Some areas fade out when the hero leaves and count on the next one to fade
++// in, which a place met on the way doesn't do. Nobody can play in the dark:
++// once the hero has been free to act for a while, the picture comes back.
++void paletteEndBlack(unsigned int patience)
++{
++    static unsigned int blackSince = 0;
++    static bool wasBlack = false;
++
++    if (!paletteIsBlack() || gameUiIsDisabled()) {
++        wasBlack = false;
++        return;
++    }
++
++    unsigned int now = getTicks();
++    if (!wasBlack) {
++        wasBlack = true;
++        blackSince = now;
++    }
++
++    if (getTicksBetween(now, blackSince) >= patience) {
++        wasBlack = false;
++        paletteFadeTo(_cmap);
++    }
 +}
 +
  // 0x493B48 palette_set_to
  void paletteSetEntries(unsigned char* palette)
  {
 diff --git a/src/palette.h b/src/palette.h
-index d55ce5a..c8cf572 100644
+index d55ce5a..3654fd4 100644
 --- a/src/palette.h
 +++ b/src/palette.h
-@@ -10,6 +10,7 @@ void paletteInit();
+@@ -10,6 +10,8 @@ void paletteInit();
  void paletteReset();
  void paletteExit();
  void paletteFadeTo(unsigned char* palette);
 +bool paletteIsBlack();
++void paletteEndBlack(unsigned int patience);
  void paletteSetEntries(unsigned char* palette);
  void paletteSetEntriesInRange(unsigned char* palette, int start, int end);
  
@@ -3190,10 +3312,31 @@ index 689661a..282d9b9 100644
 +
  } // namespace fallout
 diff --git a/src/worldmap.cc b/src/worldmap.cc
-index 9aaabf8..5df8c1c 100644
+index 9aaabf8..f161045 100644
 --- a/src/worldmap.cc
 +++ b/src/worldmap.cc
-@@ -3562,6 +3562,12 @@ static int wmWorldMapFunc(int a1)
+@@ -3267,12 +3267,20 @@ bool wmMapIdxIsSaveable(Map mapIdx)
+ // 0x4BFA64 wmMapIsSaveable
+ bool wmMapIsSaveable()
+ {
++    if (!mapIsValid(gMapHeader.index)) {
++        return true;
++    }
++
+     return (wmMapInfoList[gMapHeader.index].flags & MAP_SAVED) != MAP_NONE;
+ }
+ 
+ // 0x4BFA90 wmMapDeadBodiesAge
+ bool wmMapDeadBodiesAge()
+ {
++    if (!mapIsValid(gMapHeader.index)) {
++        return false;
++    }
++
+     return (wmMapInfoList[gMapHeader.index].flags & MAP_DEAD_BODIES_AGE) != MAP_NONE;
+ }
+ 
+@@ -3562,6 +3570,12 @@ static int wmWorldMapFunc(int a1)
      wmResetTerrainInfo();
      wmLastTravelTick = getTicks();
  
@@ -3206,7 +3349,7 @@ index 9aaabf8..5df8c1c 100644
      while (true) {
          int keyCode = inputGetInput();
  
-@@ -4194,7 +4200,11 @@ static int wmPartyFindCurSubTile()
+@@ -4194,7 +4208,11 @@ static int wmPartyFindCurSubTile()
  // 0x4C0C00 wmFindCurSubTileFromPos
  static int wmFindCurSubTileFromPos(int x, int y, SubtileInfo** subtilePtr)
  {
@@ -3218,7 +3361,7 @@ index 9aaabf8..5df8c1c 100644
      TileInfo* tile = &(wmTileInfoList[tileIndex]);
  
      int column = y % WM_TILE_HEIGHT / WM_SUBTILE_SIZE;
-@@ -4209,7 +4219,11 @@ static int wmFindCurSubTileFromPos(int x, int y, SubtileInfo** subtilePtr)
+@@ -4209,7 +4227,11 @@ static int wmFindCurSubTileFromPos(int x, int y, SubtileInfo** subtilePtr)
  // 0x4C0CA8 wmFindCurTileFromPos
  static int wmFindCurTileFromPos(int x, int y, TileInfo** tilePtr)
  {
@@ -3230,7 +3373,7 @@ index 9aaabf8..5df8c1c 100644
      *tilePtr = &(wmTileInfoList[tileIndex]);
  
      return 0;
-@@ -5794,6 +5808,10 @@ static int wmMarkSubTileOffsetVisitedFunc(int tile, int subtileX, int subtileY,
+@@ -5794,6 +5816,10 @@ static int wmMarkSubTileOffsetVisitedFunc(int tile, int subtileX, int subtileY,
          actualTile -= wmNumHorizontalTiles;
      }
  
