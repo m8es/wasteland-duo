@@ -25,6 +25,7 @@
 #include "object.h"
 #include "party_member.h"
 #include "perk.h"
+#include "palette.h"
 #include "proto.h"
 #include "proto_instance.h"
 #include "scripts.h"
@@ -602,7 +603,7 @@ void padHostTest(const char* what, int a, int b)
             (critterIsDead(o) ? dead : alive)++;
             if (a != 2) printf("pad: who %s at %d, level %d, %s, %d hp, results %x\n", objectGetName(o), o->tile, static_cast<int>(o->elevation), critterIsDead(o) ? "DEAD" : "alive", critterGetHitPoints(o), static_cast<unsigned>(o->data.critter.combat.results));
         }
-        printf("pad: map %d %s, %d alive, %d dead\n", static_cast<int>(gMapHeader.index), gMapHeader.name, alive, dead);
+        printf("pad: map %d %s, %d alive, %d dead%s\n", static_cast<int>(gMapHeader.index), gMapHeader.name, alive, dead, paletteIsBlack() ? ", ALL BLACK" : "");
         return;
     }
     if (strcmp(what, "perk") == 0) {

@@ -1525,7 +1525,7 @@ index 292bdf0..b114b0f 100644
 +
  } // namespace fallout
 diff --git a/src/game/map.cc b/src/game/map.cc
-index 737c258..dba61b8 100644
+index 737c258..2eaba44 100644
 --- a/src/game/map.cc
 +++ b/src/game/map.cc
 @@ -1,5 +1,7 @@
@@ -1575,7 +1575,18 @@ index 737c258..dba61b8 100644
          }
  
          scr_enable();
-@@ -1858,4 +1871,17 @@ static int map_read_MapData(MapHeader* ptr, DB_FILE* stream)
+@@ -1460,6 +1473,10 @@ int map_save_in_game(bool a1)
+         queue_leaving_map();
+         scr_exec_map_exit_scripts();
+ 
++        // The exit scripts can start new movements; those would go on with
++        // objects that are gone.
++        anim_stop();
++
+         if (map_script_id != -1) {
+             Script* script;
+             scr_ptr(map_script_id, &script);
+@@ -1858,4 +1875,17 @@ static int map_read_MapData(MapHeader* ptr, DB_FILE* stream)
      return 0;
  }
  

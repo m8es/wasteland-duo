@@ -250,7 +250,16 @@ pub async fn mend(provider: &dyn IdeviceProvider, app: &str, game: &Game, tell: 
         }
     }
 
-    let lacking = games::lacking(&items, &there);
+    let mut lacking = games::lacking(&items, &there);
+    // Only films and sounds are ever such stand-ins; asking for each size is slow.
+    for item in items.iter().filter(|i| [".mve", ".mp3", ".wav"].iter().any(|end| i.to.to_lowercase().ends_with(end))) {
+        if let Some(real) = there.get(&item.to.to_lowercase())
+            && let Ok(info) = afc.get_file_info(format!("{base}/{real}")).await
+            && games::stand_in(info.size as u64, item)
+        {
+            lacking.push(item);
+        }
+    }
     let total: u64 = lacking.iter().map(|i| i.bytes).sum();
     if lacking.is_empty() {
         return Ok(0);
@@ -288,6 +297,10 @@ pub async fn mend(provider: &dyn IdeviceProvider, app: &str, game: &Game, tell: 
         // Under another name until it is whole, so that a pulled cable leaves no half file.
         put(&mut afc, &half, &data, |_| {}).await.map_err(say)?;
         let target = if real.is_empty() { format!("{base}/{name}") } else { format!("{base}/{real}/{name}") };
+        // A stand-in goes first, whatever its spelling.
+        if let Some(old) = there.get(&item.to.to_lowercase()) {
+            afc.remove(format!("{base}/{old}")).await.map_err(say)?;
+        }
         afc.rename(half.as_str(), target.as_str()).await.map_err(say)?;
         tracing::info!("added {target}");
         done += item.bytes;

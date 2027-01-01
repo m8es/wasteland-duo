@@ -314,6 +314,12 @@ pub fn lacking<'a>(items: &'a [Item], there: &std::collections::HashMap<String, 
     items.iter().filter(|i| !there.contains_key(&i.to.to_lowercase())).collect()
 }
 
+/// A file of a few letters where the PC has the real one: a stand-in that the
+/// makers' download holds in its place.
+pub fn stand_in(on_phone: u64, item: &Item) -> bool {
+    !item.text && on_phone < 200 && item.bytes > 10_000
+}
+
 /// The file's bytes as the phone wants them.
 pub fn without_returns(data: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
@@ -350,6 +356,14 @@ mod tests {
         let there = there.iter().map(|n| (n.to_string(), n.to_string())).collect();
         let found: Vec<_> = lacking(&items, &there).iter().map(|i| i.to.as_str()).collect();
         assert_eq!(found, ["DATA/SOUND/MUSIC/03WRLDMP.ACM"]);
+    }
+
+    #[test]
+    fn knows_a_stand_in() {
+        let item = |bytes| Item { from: PathBuf::new(), to: "data/art/cuts/TITLE.MVE".into(), bytes, text: false };
+        assert!(stand_in(134, &item(180_537_793)));
+        assert!(!stand_in(134, &item(134)));
+        assert!(!stand_in(180_537_793, &item(180_537_793)));
     }
 
     #[test]
