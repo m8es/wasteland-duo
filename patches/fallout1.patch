@@ -1112,10 +1112,24 @@ index e5adb7a..7e312a2 100644
                      Art* v12 = art_ptr_lock(obj->fid, &a2);
                      if (v12 != NULL) {
 diff --git a/src/game/protinst.cc b/src/game/protinst.cc
-index 6737e4b..8b81a7f 100644
+index 6737e4b..1b0dc97 100644
 --- a/src/game/protinst.cc
 +++ b/src/game/protinst.cc
-@@ -1074,11 +1074,20 @@ int protinst_use_item_on(Object* a1, Object* a2, Object* item)
+@@ -420,7 +420,12 @@ int obj_examine_func(Object* critter, Object* target, void (*fn)(char* string))
+                     exit(1);
+                 }
+ 
+-                snprintf(formattedText, sizeof(formattedText), v66.text, v63.text, hpMessageListItem.text);
++                if (strstr(v63.text, "%s") != nullptr) {
++                    // "He looks: %s."
++                    snprintf(formattedText, sizeof(formattedText), v63.text, hpMessageListItem.text);
++                } else {
++                    snprintf(formattedText, sizeof(formattedText), v66.text, v63.text, hpMessageListItem.text);
++                }
+             }
+         }
+ 
+@@ -1074,11 +1079,20 @@ int protinst_use_item_on(Object* a1, Object* a2, Object* item)
  }
  
  // 0x48B618

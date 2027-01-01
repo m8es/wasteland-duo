@@ -472,6 +472,7 @@ namespace {
         case ITEM_TYPE_AMMO:
             t.kind = 2;
             t.amount = std::to_string((count - 1) * item_w_max_ammo(o) + item_w_curr_ammo(o)) + " shots";
+            if (t.amount == "1 shots") t.amount = "1 shot";
             add("Boxes", std::to_string(count));
             add("Shots", std::to_string((count - 1) * item_w_max_ammo(o) + item_w_curr_ammo(o)));
             break;
