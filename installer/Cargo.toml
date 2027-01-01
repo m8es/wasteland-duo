@@ -16,7 +16,7 @@ open = "5"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "afc", "amfi", "installation_proxy"] }
-isideload = "1.0.2"
+isideload = "1.0.4"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 keyring = { version = "4.2", features = ["v1"] }
 plist = "1.10"

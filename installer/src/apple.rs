@@ -2,7 +2,7 @@
 
 use futures::FutureExt;
 use isideload::{
-    anisette::{AnisetteClientInfo, remote_v3::RemoteV3AnisetteProvider},
+    anisette::{AnisetteClientInfo, remote_v3::{ANISETTE_STATE_KEY, RemoteV3AnisetteProvider}},
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{certificates::DevelopmentCertificate, developer_session::DeveloperSession, devices::DevicesApi},
     sideload::{
@@ -13,6 +13,7 @@ use isideload::{
     util::{
         callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
         keyring_storage::KeyringStorage,
+        storage::SideloadingStorage,
     },
 };
 use rootcause::prelude::*;
@@ -35,11 +36,9 @@ fn storage() -> Box<KeyringStorage> {
     Box::new(KeyringStorage::new(STORE.into()))
 }
 
-pub async fn sign_in(email: &str, password: &str, ask: Ask) -> Result<Signer, Report> {
-    let email = email.trim().to_lowercase();
-    let code_ask = ask.clone();
+async fn enter(email: &str, password: &str, ask: Ask) -> Result<AppleAccount, Report> {
     let code = move |params: TwoFactorCallbackParams| {
-        let ask = code_ask.clone();
+        let ask = ask.clone();
         async move {
             let (answer, wait) = oneshot::channel();
             ask(Question::Code { params, answer });
@@ -47,8 +46,7 @@ pub async fn sign_in(email: &str, password: &str, ask: Ask) -> Result<Signer, Re
         }
         .boxed()
     };
-
-    let mut account = AppleAccount::builder(&email)
+    AppleAccount::builder(email)
         .anisette_provider(RemoteV3AnisetteProvider::default_provider()?.set_serial_number("0".into()).set_storage(storage()).set_client_info_override(Some(
             // The same Mac description iloader sends, until the servers report a new one themselves.
             AnisetteClientInfo {
@@ -57,7 +55,32 @@ pub async fn sign_in(email: &str, password: &str, ask: Ask) -> Result<Signer, Re
             },
         )))
         .login(password, Box::new(code))
-        .await?;
+        .await
+}
+
+pub async fn sign_in(email: &str, password: &str, ask: Ask) -> Result<Signer, Report> {
+    let email = email.trim().to_lowercase();
+    let mut tries = 0;
+    let mut account = loop {
+        match enter(&email, password, ask.clone()).await {
+            Ok(account) => break account,
+            Err(e) => {
+                // Apple judges the machine identity apart from the password. A new one is made for the next try.
+                // -29004 and -22410 come before the password is sent, so trying again can't lock the account.
+                let words = format!("{e:?}");
+                let machine = ["-29004", "-22410"].iter().any(|c| words.contains(c));
+                if machine || words.contains("-22406") {
+                    let _ = storage().delete(ANISETTE_STATE_KEY);
+                }
+                tries += 1;
+                if !machine || tries >= 12 {
+                    return Err(e);
+                }
+                tracing::info!("Apple refused the machine identity, trying a new one ({tries})");
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        }
+    };
     let session = DeveloperSession::from_account(&mut account).await?;
 
     let certificates: MaxCertsCallbackBox = Box::new(move |list| {
@@ -124,8 +147,10 @@ pub fn forget(email: &str) {
 pub fn plain(error: &str) -> String {
     let low = error.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
-    if has(&["-20101", "-22406", "incorrect", "password is wrong"]) {
-        "Apple says the email or password isn't right. Check both and try again.".into()
+    if has(&["-20970", "-29004", "-22410"]) {
+        "Apple turned this installer away before it looked at the password, so your password is not the problem. Don't keep trying: this needs a newer installer.".into()
+    } else if has(&["-20101", "-22406", "password is wrong"]) {
+        "Apple refused the sign-in (it blames the email or password). If both work at account.apple.com, don't keep trying: Apple may be turning this installer away.".into()
     } else if has(&["-21669", "verification code"]) {
         "That code wasn't accepted. Press the button again to get a new one.".into()
     } else if has(&["-20209", "locked"]) && has(&["account"]) {
@@ -140,5 +165,16 @@ pub fn plain(error: &str) -> String {
         "The phone is locked. Unlock it, keep it awake and try again.".into()
     } else {
         "That didn't work.".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn apples_refusals_in_plain_words() {
+        assert!(plain("Auth error -20970: Your account information was entered incorrectly.").contains("not the problem"));
+        assert!(plain("Auth error -22406: Enter the correct password for this Apple Account.").contains("account.apple.com"));
     }
 }
