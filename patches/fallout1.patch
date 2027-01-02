@@ -483,6 +483,21 @@ index 8a24868..86c360c 100644
          messageListItem.num = 102; // Target out of range.
          if (message_search(&combat_message_file, &messageListItem)) {
              display_print(messageListItem.text);
+diff --git a/src/game/combatai.cc b/src/game/combatai.cc
+index 0428024..2097a8b 100644
+--- a/src/game/combatai.cc
++++ b/src/game/combatai.cc
+@@ -533,7 +533,9 @@ static int ai_find_attackers(Object* critter, Object** a2, Object** a3, Object**
+         *a3 = NULL;
+     }
+ 
+-    if (*a4 != NULL) {
++    // FIX: Was `*a4 != NULL`, which reads what nobody has set; the phone's
++    // compiler then dropped half of ai_danger_source and fights crashed.
++    if (a4 != NULL) {
+         *a4 = NULL;
+     }
+ 
 diff --git a/src/game/display.cc b/src/game/display.cc
 index c5df11c..26997bd 100644
 --- a/src/game/display.cc
@@ -2140,7 +2155,7 @@ index 6f7abf0..c7cc8ee 100644
  
          int oldFont;
 diff --git a/src/int/support/intextra.cc b/src/int/support/intextra.cc
-index 60bb6ba..0a22b57 100644
+index 60bb6ba..53ec8fd 100644
 --- a/src/int/support/intextra.cc
 +++ b/src/int/support/intextra.cc
 @@ -1,5 +1,6 @@
@@ -2209,7 +2224,26 @@ index 60bb6ba..0a22b57 100644
  
      if (num_game_global_vars != 0) {
          game_set_global_var(variable, value);
-@@ -1905,6 +1925,7 @@ static void op_kill_critter(Program* program)
+@@ -1636,7 +1656,7 @@ static void objs_area_turn_on_off(int a1, int a2, int a3, int a4, int enabled)
+     if (a3 > a4) {
+         temp = a3;
+         a3 = a4;
+-        a4 = a3;
++        a4 = temp;
+     }
+ 
+     while (a1 <= a2) {
+@@ -1656,6 +1676,9 @@ static void objs_area_turn_on_off(int a1, int a2, int a3, int a4, int enabled)
+             object = obj_find_next_at();
+         }
+         tile_refresh_rect(&rect, a1);
++
++        // FIX: Nothing moved on to the next tile, so this never ended.
++        a1++;
+     }
+ }
+ 
+@@ -1905,6 +1928,7 @@ static void op_kill_critter(Program* program)
  
      register_clear(object);
      combat_delete_critter(object);
