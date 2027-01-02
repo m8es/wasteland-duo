@@ -1476,7 +1476,7 @@ namespace {
             if (best < 1e8f) {
                 fingerDown(77, script.x2, script.y2);
                 script.lifting = true;
-                script.until = now + 90;
+                script.until = now + (strcmp(arg, "hold") == 0 ? 700 : 90);
             }
         } else if (strcmp(word, "size") == 0) {
             // The phone is folded or unfolded: size 466x678
