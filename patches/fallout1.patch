@@ -2252,7 +2252,7 @@ index 60bb6ba..53ec8fd 100644
  
      program->flags &= ~PROGRAM_FLAG_0x20;
 diff --git a/src/movie_lib.cc b/src/movie_lib.cc
-index fd2f158..26ed9a6 100644
+index fd2f158..d9ac6ed 100644
 --- a/src/movie_lib.cc
 +++ b/src/movie_lib.cc
 @@ -99,7 +99,7 @@ static void _nfPkDecomp(unsigned char* buf, unsigned char* a2, int a3, int a4, i
@@ -2264,7 +2264,22 @@ index fd2f158..26ed9a6 100644
  
  // 0x51EBD8
  static int dword_51EBD8 = 0;
-@@ -2802,7 +2802,7 @@ constexpr uint32_t loadUInt32LE(const uint8_t* b)
+@@ -1321,9 +1321,12 @@ static int _syncWaitLevel(int a1)
+     }
+ 
+     v2 = _sync_time + a1;
+-    do {
++    // FIX: Rest between two looks at the clock; this kept a whole core busy.
++    while (true) {
+         result = v2 + 1000 * compat_timeGetTime();
+-    } while (result < 0);
++        if (result >= 0) break;
++        if (result < -2000) SDL_Delay(1);
++    }
+ 
+     _sync_time += _sync_wait_quanta;
+ 
+@@ -2802,7 +2805,7 @@ constexpr uint32_t loadUInt32LE(const uint8_t* b)
      return (b[3] << 24) | (b[2] << 16) | (b[1] << 8) | b[0];
  }
  
